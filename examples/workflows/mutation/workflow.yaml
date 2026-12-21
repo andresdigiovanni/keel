@@ -1,0 +1,75 @@
+description: mutation testing of the Python files a change adds or alters — the uncommitted change, or what one branch adds over another — with mutmut run on those files only and up to 25 surviving mutants judged a missing test or equivalent (`unjudged` counts the rest)
+inputs:
+  target: { type: string, default: "", description: "what to mutate, as [<location>][#<range>]: a repository path (its uncommitted change), <base>..<head>, or <path or git URL>#<base>..<head>; empty, the uncommitted change in the working tree. Set, it wins over base and head" }
+  base: { type: string, default: "HEAD", description: "the old side: the working tree is compared with it, or head with its merge base with it; ignored when target is set" }
+  head: { type: string, default: "", description: "the new side: a branch, tag or commit; empty, the working tree; ignored when target is set" }
+  max_minutes: { type: string, default: "20", description: "the cap on mutmut's run; past it, the statuses written so far count" }
+defaults:
+  # the default for any agent step that names no model; see examples/README.md
+  model: anthropic/claude-opus-5-5
+  thinking: medium
+limits:
+  cost_usd: 6
+# { state, reason, configured, score, threshold, files, mutants, survivors,
+#   unjudged, verdicts, tests, notes }
+result: mutation-settle
+steps:
+  # turns the target text into {repo, base, head}; without a target it never
+  # runs and the defaults below stand, which is the door implement uses
+  - id: mutation-resolve
+    uses: mutation-resolve
+    when: inputs.target != ''
+    with: { target: "{{ inputs.target }}", allow_all: "false" }
+
+  - id: mutation-scope
+    uses: mutation-scope
+    needs: [mutation-resolve]
+    # a blocked or empty-handed resolve leaves it unrun: nothing in the
+    # working tree may be mutated as if it were the target
+    when: inputs.target == '' or (steps['mutation-resolve'].exit == 'done' and steps['mutation-resolve'].output.repo != '')
+    with:
+      repo: "{% if inputs.target != '' %}{{ steps['mutation-resolve'].output.repo }}{% endif %}"
+      base: "{% if inputs.target != '' %}{{ steps['mutation-resolve'].output.base }}{% else %}{{ inputs.base }}{% endif %}"
+      head: "{% if inputs.target != '' %}{{ steps['mutation-resolve'].output.head }}{% else %}{{ inputs.head }}{% endif %}"
+
+  - id: mutation-run
+    uses: mutation-run
+    needs: [mutation-scope]
+    when: steps['mutation-scope'].exit == 'some'
+    with:
+      output: "{{ steps['mutation-scope'].output.output }}"
+      dir: "{{ steps['mutation-scope'].output.dir }}"
+      max_minutes: "{{ inputs.max_minutes }}"
+      files: |
+        {% for f in steps['mutation-scope'].output.files %}- {{ f }}
+        {% endfor %}
+
+  - id: mutation-judge
+    uses: mutation-judge
+    model: anthropic/claude-sonnet-5-5
+    thinking: high
+    needs: [mutation-scope, mutation-run]
+    when: steps['mutation-run'].exit in ['done', 'timeout'] and steps['mutation-run'].output.survivors != []
+    workdir: "{% if steps['mutation-scope'].exit == 'some' %}{{ steps['mutation-scope'].output.dir }}{% endif %}"
+    with:
+      output: "{{ steps['mutation-scope'].output.output }}"
+      survivors: |
+        {% for s in steps['mutation-run'].output.survivors %}
+        {{ loop.index }}. {{ s.name }} ({{ s.file }})
+        ```diff
+        {{ s.diff }}
+        ```
+        {% endfor %}
+
+  # always runs once scope ran, past a crashed run or judge too, so the copy
+  # always goes: a crash is state not_run, which the caller fails on; reads
+  # mutation-resolve's output too (its reason when blocked), and a standalone
+  # blocked resolve parks waiting_human (D19) while implement consumes the
+  # result step's exit in the caller
+  - id: mutation-settle
+    uses: mutation-settle
+    needs: [mutation-scope, mutation-run, mutation-judge]
+    when: >-
+      (steps['mutation-resolve'].exit == 'done' or steps['mutation-resolve'].exit == 'blocked'
+       or steps['mutation-resolve'].exit == 'skipped')
+      and steps['mutation-scope'].exit != 'failed' and steps['mutation-scope'].exit != 'exhausted'

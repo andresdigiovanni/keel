@@ -1,0 +1,10 @@
+description: minimal fixture
+inputs:
+  ticket: { type: string }
+steps:
+  - id: go
+    uses: hello
+    with: { ticket: "{{ inputs.ticket }}" }
+  - id: wrap
+    uses: shout
+    needs: [go]

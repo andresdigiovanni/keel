@@ -1,0 +1,190 @@
+description: a change request to a reviewed, scope-checked local branch of a Python repository, with a report
+inputs:
+  request: { type: string, description: "what to build: the text of the request, or the path to a file that holds it (an issue, a ticket, a spec)" }
+  ref: { type: string, default: "", description: "an identifier for the request (an issue number, a ticket key), named in the branch, the commits' Refs trailer and the report; empty, none" }
+  branch: { type: string, default: "", description: "the branch to build on; empty, keel/<ref or the request's first words>" }
+  test_cmd: { type: string, default: "", description: "the command that runs the test suite; empty, detected (uv + pytest)" }
+  lint_cmd: { type: string, default: "", description: "the lint command; empty, detected (ruff, when the project uses it)" }
+  setup_cmd: { type: string, default: "", description: "the command that builds the environment; empty, detected (uv)" }
+defaults:
+  # the default for any agent step that names no model; see examples/README.md
+  model: anthropic/claude-opus-5-5
+  thinking: medium
+limits:
+  # the review, pbt and mutation runs it calls count against it
+  cost_usd: 80
+workdir: "{{ steps.workspace.output.dir }}"
+steps:
+  - id: prepare
+    uses: prepare
+    with:
+      request: "{{ inputs.request }}"
+      ref: "{{ inputs.ref }}"
+      branch: "{{ inputs.branch }}"
+      test_cmd: "{{ inputs.test_cmd }}"
+      lint_cmd: "{{ inputs.lint_cmd }}"
+      setup_cmd: "{{ inputs.setup_cmd }}"
+
+  # an empty request, or a repository the workflow cannot build, ends the
+  # run before any worktree
+  - id: stop-unsupported
+    uses: discard
+    needs: [prepare]
+    when: steps.prepare.exit == 'unsupported'
+    workdir: "{{ run.workdir }}"
+    with: { dir: "", reason: "{{ steps.prepare.output.reason }}" }
+
+  - id: workspace
+    uses: workspace
+    needs: [prepare]
+    when: steps.prepare.exit == 'done'
+
+  # the spec, from the request and the code; spec-check holds it to the
+  # request and the repository, and an invalid one goes back with its errors
+  - id: specs
+    needs: [workspace]
+    when: steps.workspace.exit == 'done'
+    loop:
+      max_iterations: 3
+      until: steps['spec-check'].exit == 'done' or steps.spec.exit in ['too_big', 'blocked']
+      steps:
+        - id: spec
+          uses: spec
+          model: anthropic/claude-fable-5-2
+          thinking: medium
+          session: continue
+          with:
+            errors: >-
+              {% if loop.iteration > 1 and loop.previous['spec-check'].exit == 'invalid' %}{% for e in loop.previous['spec-check'].output.errors %}- {{ e }}
+              {% endfor %}{% endif %}
+        - id: spec-check
+          uses: spec-check
+          needs: [spec]
+          when: steps.spec.exit == 'done'
+          with: { iteration: "{{ loop.iteration }}" }
+        # a spec that cannot be built, or too big for one run, ends the run
+        # with its reason
+        - id: stop
+          uses: discard
+          needs: [spec]
+          when: steps.spec.exit in ['too_big', 'blocked']
+          with:
+            dir: "{{ steps.workspace.output.dir }}"
+            reason: >-
+              {% if steps.spec.exit == 'blocked' %}blocked: {{ steps.spec.output.summary }}{% else %}too big for one run: {{ steps.spec.output.summary }} Split it and run each part on its own.{% endif %}
+
+  - id: approve
+    uses: approve
+    needs: [specs]
+    when: steps['spec-check'].exit == 'done' and steps['spec-check'].output.tasks > 0
+    with:
+      summary: "{{ steps.spec.output.summary }}"
+      decisions: |
+        {% for d in steps.spec.output.decisions %}- {{ d.id }}: {{ d.question }} Options: {% for o in d.options %}{{ o }}; {% endfor %}recommended: {{ d.recommendation }}
+        {% else %}none
+        {% endfor %}
+
+  - id: discard
+    uses: discard
+    needs: [specs, approve]
+    when: steps.approve.exit == 'rejected' or (steps['spec-check'].exit == 'done' and steps['spec-check'].output.tasks == 0)
+    with:
+      dir: "{{ steps.workspace.output.dir }}"
+      reason: >-
+        {% if steps.approve.exit == 'rejected' %}rejected: {{ steps.approve.output.comment }}{% else %}nothing to build: the spec has no task, the request asks for no change. {{ steps.spec.output.summary }}{% endif %}
+
+  - id: record-approve
+    uses: record
+    needs: [approve]
+    when: steps.approve.exit == 'done'
+    with: { steps: "approve" }
+
+  - id: build
+    needs: [record-approve]
+    loop:
+      max_iterations: 4
+      until: steps.settle.exit == 'done'
+      steps:
+        - id: implement
+          uses: implement
+          model: anthropic/claude-fable-5-2
+          thinking: low
+          session: continue
+          with:
+            question: >-
+              {% if loop.iteration > 1 and loop.previous.decide.exit == 'done' %}{{ loop.previous.implement.output.question }}{% endif %}
+            answer: >-
+              {% if loop.iteration > 1 and loop.previous.decide.exit == 'done' and loop.previous.decide.output.comment != none %}{{ loop.previous.decide.output.comment }}{% endif %}
+
+        - id: decide
+          uses: decide
+          needs: [implement]
+          when: steps.implement.exit == 'needs_decision'
+          with: { question: "{{ steps.implement.output.question }}" }
+
+        - id: record
+          uses: record
+          needs: [implement, decide]
+          when: steps.implement.exit == 'done' or steps.decide.exit == 'done'
+          with: { steps: "implement decide", iteration: "{{ loop.iteration }}" }
+
+        - id: verify
+          uses: verify
+          needs: [implement, record]
+          when: steps.implement.exit == 'done' and steps.record.exit == 'done'
+
+        # the review workflow on the worktree's uncommitted change: four
+        # lenses, the refutation, the settled verdicts as its result, which
+        # settle writes to review/ for the report; `blocking` counts the
+        # confirmed critical or important findings
+        - id: review
+          workflow: review
+          needs: [verify]
+          when: steps.verify.exit == 'done'
+          with:
+            claims: "{{ steps.implement.output.summary }}"
+            context: "{{ run.artifacts }}"
+
+        # the pbt and mutation workflows on the worktree's uncommitted
+        # change, once the review found nothing blocking: their results are
+        # the whole audit and the judged survivors, which settle writes for
+        # the report and the next iteration
+        - id: pbt
+          workflow: pbt
+          needs: [review]
+          when: steps.review.exit == 'done' and steps.review.output.blocking == 0
+
+        - id: mutation
+          workflow: mutation
+          needs: [review]
+          when: steps.review.exit == 'done' and steps.review.output.blocking == 0
+
+        - id: settle
+          uses: settle
+          needs: [verify, review, pbt, mutation]
+          # a crashed PBT or mutation run (failed/exhausted) leaves settle
+          # unrun, so the loop never settles as done past it; a skipped one
+          # (nothing in scope) is fine
+          when: >-
+            (steps.verify.exit == 'failing' or steps.review.exit == 'done')
+            and steps.pbt.exit != 'failed' and steps.pbt.exit != 'exhausted'
+            and steps.mutation.exit != 'failed' and steps.mutation.exit != 'exhausted'
+          with: { iteration: "{{ loop.iteration }}" }
+
+  - id: commit
+    uses: commit
+    needs: [build]
+
+  # the target moved while the run built: behind, conflicting or red once
+  # merged is named in the report, never fixed behind the person's back
+  - id: freshness
+    uses: freshness
+    needs: [commit]
+    when: steps.commit.exit == 'done'
+
+  # the pull request's description, from the run's own facts, then
+  # the report
+  - id: report
+    uses: report
+    needs: [freshness]
+    when: steps.freshness.exit == 'done' or steps.freshness.exit == 'stale'

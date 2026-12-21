@@ -1,0 +1,24 @@
+[package]
+name = "keel"
+version = "0.1.0"
+edition = "2024"
+description = "A local workflow engine for AI agents: YAML + Markdown workflows, agents on pi, code routes between nodes"
+repository = "https://github.com/andresdigiovanni/keel"
+readme = "../../README.md"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+fs2 = "0.4"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+minijinja = { version = "2", features = ["loader"] }
+serde_yaml = "0.9"
+jsonschema = "0.65.0"
+terminal_size = "0.4"
+
+[dev-dependencies]
+proptest = "1.12.0"

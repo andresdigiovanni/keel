@@ -1,0 +1,107 @@
+name: CI
+
+# Every push to main and every pull request:
+#   - lint:      rustfmt and clippy (warnings are errors),
+#   - test:      the test suite on Linux and macOS (no pi needed: tests use
+#                stub binaries; the real-pi acceptance tests are #[ignore]),
+#   - scripts:   shellcheck over install.sh and scripts/,
+#   - installer: packages a release build exactly as the Release workflow
+#                does and installs it with install.sh from a local copy.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --locked
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: shellcheck
+        run: shellcheck install.sh scripts/*.sh
+
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package, as the Release workflow does
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          T="$(rustc -vV | sed -n 's/^host: //p')"
+          V="$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/keel/Cargo.toml | head -n1)"
+          cargo build --release --locked --target "$T" --bin keel
+          bash scripts/package.sh "$T" "$V"
+          (cd dist && shasum -a 256 keel-v* > SHA256SUMS && cat SHA256SUMS)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: Install with install.sh into a clean HOME, twice (install, then upgrade)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.claude"
+          export KEEL_INSTALL_BASE_URL="file://$PWD/dist"
+          V="v${{ steps.pkg.outputs.version }}"
+          bash install.sh --version "$V" --skills claude </dev/null
+          test -f "$HOME/.claude/skills/keel/SKILL.md"
+          test -f "$HOME/.claude/skills/keel-workflows/references/syntax.md"
+          echo stale > "$HOME/.claude/skills/keel/SKILL.md"
+          bash install.sh --version "$V" </dev/null
+          grep -q '^name: keel$' "$HOME/.claude/skills/keel/SKILL.md"
+          "$HOME/.local/bin/keel" --version | grep -qx "keel ${V#v}"
+      - name: A tampered archive is refused
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R dist "$RUNNER_TEMP/bad"
+          for f in "$RUNNER_TEMP"/bad/keel-v*.tar.gz; do echo x >> "$f"; done
+          if HOME="$RUNNER_TEMP/home2" KEEL_INSTALL_BASE_URL="file://$RUNNER_TEMP/bad" \
+            bash install.sh --version "v${{ steps.pkg.outputs.version }}" --no-skills </dev/null; then
+            echo "::error::install.sh accepted an archive whose checksum does not match"
+            exit 1
+          fi

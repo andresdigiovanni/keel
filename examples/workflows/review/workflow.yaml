@@ -1,0 +1,137 @@
+description: a change — the uncommitted one, what one branch adds over another, or a whole repository — reviewed through four lenses, every finding refuted or graded, the verdicts settled
+inputs:
+  target: { type: string, default: "", description: "what to review, as [<location>][#<range>]: a repository path (its uncommitted change), <base>..<head>, <path or git URL>#<base>..<head>, or <path or git URL>#all for a whole repository (a URL alone is too); empty, the uncommitted change in the working tree. Set, it wins over base and head" }
+  base: { type: string, default: "HEAD", description: "the old side: the working tree is compared with it, or head with its merge base with it; ignored when target is set" }
+  head: { type: string, default: "", description: "the new side: a branch, tag or commit; empty, the working tree; ignored when target is set" }
+  request: { type: string, default: "", description: "what the change is for, as text (a request, an issue, a pull request's description), for the intent lens" }
+  context: { type: string, default: "", description: "a folder with request.md, spec.json and decisions.md; with neither this nor request the intent lens does not run" }
+  claims: { type: string, default: "", description: "the author's account of the change, which the intent lens holds against the request" }
+defaults:
+  # the default for any agent step that names no model; see examples/README.md
+  model: anthropic/claude-opus-5-5
+  thinking: medium
+limits:
+  cost_usd: 25
+# { confirmed, unproven, accepted, blocking, findings, verdicts,
+#   open_questions, notes };
+# always exits done: whoever calls it decides what `blocking` stops
+result: review-settle
+steps:
+  - id: review-resolve
+    uses: review-resolve
+    # an empty target is the door implement calls through: the change is
+    # the working tree of the run's own directory, and base/head apply
+    when: inputs.target != ''
+    with: { target: "{{ inputs.target }}", allow_all: "true" }
+
+  - id: review-scope
+    uses: review-scope
+    needs: [review-resolve]
+    # a blocked or empty-handed resolve leaves it unrun: nothing in the
+    # working tree may be reviewed as if it were the target
+    when: inputs.target == '' or (steps['review-resolve'].exit == 'done' and steps['review-resolve'].output.repo != '')
+    with:
+      repo: "{% if inputs.target != '' %}{{ steps['review-resolve'].output.repo }}{% endif %}"
+      base: "{% if inputs.target != '' %}{{ steps['review-resolve'].output.base }}{% else %}{{ inputs.base }}{% endif %}"
+      head: "{% if inputs.target != '' %}{{ steps['review-resolve'].output.head }}{% else %}{{ inputs.head }}{% endif %}"
+
+  - id: review-intent
+    uses: reviewer
+    model: anthropic/claude-opus-5-5
+    thinking: medium
+    needs: [review-scope]
+    when: steps['review-scope'].exit == 'some' and (inputs.request != '' or inputs.context != '')
+    workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
+    with:
+      lens: intent
+      base: "{{ steps['review-scope'].output.base }}"
+      repo: "{{ steps['review-scope'].output.repo }}"
+      change: "{{ steps['review-scope'].output.change }}"
+      untracked: "{{ steps['review-scope'].output.untracked }}"
+      request: "{{ inputs.request }}"
+      context: "{{ inputs.context }}"
+      claims: "{{ inputs.claims }}"
+
+  - id: review-correctness
+    uses: reviewer
+    model: anthropic/claude-fable-5-2
+    thinking: low
+    needs: [review-scope]
+    when: steps['review-scope'].exit == 'some'
+    workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
+    with:
+      lens: correctness
+      base: "{{ steps['review-scope'].output.base }}"
+      repo: "{{ steps['review-scope'].output.repo }}"
+      change: "{{ steps['review-scope'].output.change }}"
+      untracked: "{{ steps['review-scope'].output.untracked }}"
+
+  - id: review-tests
+    uses: reviewer
+    model: anthropic/claude-sonnet-5-5
+    thinking: high
+    needs: [review-scope]
+    when: steps['review-scope'].exit == 'some'
+    workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
+    with:
+      lens: tests
+      base: "{{ steps['review-scope'].output.base }}"
+      repo: "{{ steps['review-scope'].output.repo }}"
+      change: "{{ steps['review-scope'].output.change }}"
+      untracked: "{{ steps['review-scope'].output.untracked }}"
+
+  - id: review-design
+    uses: reviewer
+    model: anthropic/claude-opus-5-5
+    thinking: medium
+    needs: [review-scope]
+    when: steps['review-scope'].exit == 'some'
+    workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
+    with:
+      lens: design
+      base: "{{ steps['review-scope'].output.base }}"
+      repo: "{{ steps['review-scope'].output.repo }}"
+      change: "{{ steps['review-scope'].output.change }}"
+      untracked: "{{ steps['review-scope'].output.untracked }}"
+
+  - id: review-verify
+    uses: review-verify
+    model: anthropic/claude-fable-5-2
+    thinking: medium
+    needs: [review-scope, review-intent, review-correctness, review-tests, review-design]
+    # a reviewer that failed or ran out of budget leaves it unrun, and so
+    # the result: the run stops instead of passing a review with a lens missing
+    when: >-
+      steps['review-scope'].exit == 'some'
+      and steps['review-intent'].exit in ['done', 'skipped']
+      and steps['review-correctness'].exit == 'done'
+      and steps['review-tests'].exit == 'done'
+      and steps['review-design'].exit == 'done'
+    workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
+    with:
+      base: "{{ steps['review-scope'].output.base }}"
+      repo: "{{ steps['review-scope'].output.repo }}"
+      change: "{{ steps['review-scope'].output.change }}"
+      untracked: "{{ steps['review-scope'].output.untracked }}"
+      request: "{{ inputs.request }}"
+      context: "{{ inputs.context }}"
+      findings: |
+        {% for r in ['review-intent', 'review-correctness', 'review-tests', 'review-design'] %}{% if steps[r].output and steps[r].output.findings %}{% for f in steps[r].output.findings %}
+        - id: {{ f.id }} [{{ f.lens }}] {{ f.title }}
+          where: {{ f.where }}
+          trigger: {{ f.trigger }}
+          outcome: {{ f.outcome }}
+        {% endfor %}{% endif %}{% endfor %}
+
+  # runs past no change to review; a git failure in review-scope, or a
+  # verifier that did not finish, leaves it unrun, so the run stops instead
+  # of passing a review nobody settled
+  - id: review-settle
+    uses: review-settle
+    needs: [review-resolve, review-scope, review-verify]
+    # a blocked resolve still settles: the empty review with its reason is
+    # the result, never a parked run (pbt and mutation settle blocked too)
+    when: >-
+      steps['review-resolve'].exit in ['done', 'blocked', 'skipped']
+      and (steps['review-scope'].exit in ['none', 'skipped']
+           or (steps['review-scope'].exit == 'some' and steps['review-verify'].exit == 'done'))

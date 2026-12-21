@@ -1,0 +1,80 @@
+description: property-based audit of the Python functions a change adds or alters — the uncommitted change, or what one branch adds over another — every finding refuted or graded
+inputs:
+  target: { type: string, default: "", description: "what to audit, as [<location>][#<range>]: a repository path (its uncommitted change), <base>..<head>, or <path or git URL>#<base>..<head>; empty, the uncommitted change in the working tree. Set, it wins over base and head" }
+  base: { type: string, default: "HEAD", description: "the old side: the working tree is compared with it, or head with its merge base with it; ignored when target is set" }
+  head: { type: string, default: "", description: "the new side: a branch, tag or commit; empty, the working tree; ignored when target is set" }
+defaults:
+  # the default for any agent step that names no model; see examples/README.md
+  model: anthropic/claude-opus-5-5
+  thinking: medium
+limits:
+  cost_usd: 12
+# { state, reason, covered, not_covered, weak_properties, open_questions,
+#   findings, verdicts, tests, notes }
+result: pbt-settle
+steps:
+  # turns the target text into {repo, base, head}; without a target it never
+  # runs and the defaults below stand, which is the door implement uses
+  - id: pbt-resolve
+    uses: pbt-resolve
+    when: inputs.target != ''
+    with: { target: "{{ inputs.target }}", allow_all: "false" }
+
+  - id: pbt-scope
+    uses: pbt-scope
+    needs: [pbt-resolve]
+    # a blocked or empty-handed resolve leaves it unrun: nothing in the
+    # working tree may be audited as if it were the target
+    when: inputs.target == '' or (steps['pbt-resolve'].exit == 'done' and steps['pbt-resolve'].output.repo != '')
+    with:
+      repo: "{% if inputs.target != '' %}{{ steps['pbt-resolve'].output.repo }}{% endif %}"
+      base: "{% if inputs.target != '' %}{{ steps['pbt-resolve'].output.base }}{% else %}{{ inputs.base }}{% endif %}"
+      head: "{% if inputs.target != '' %}{{ steps['pbt-resolve'].output.head }}{% else %}{{ inputs.head }}{% endif %}"
+
+  - id: pbt
+    uses: pbt
+    model: anthropic/claude-opus-5-5
+    thinking: medium
+    needs: [pbt-scope]
+    when: steps['pbt-scope'].exit == 'some'
+    workdir: "{% if steps['pbt-scope'].exit == 'some' %}{{ steps['pbt-scope'].output.dir }}{% endif %}"
+    with:
+      output: "{{ steps['pbt-scope'].output.output }}"
+      repo: "{{ steps['pbt-scope'].output.repo }}"
+      base: "{{ steps['pbt-scope'].output.base }}"
+      files: |
+        {% for f in steps['pbt-scope'].output.files %}- {{ f }}
+        {% endfor %}
+
+  - id: pbt-verify
+    uses: pbt-verify
+    model: anthropic/claude-fable-5-2
+    thinking: medium
+    needs: [pbt-scope, pbt]
+    when: steps.pbt.exit == 'done' and steps.pbt.output.findings != []
+    workdir: "{% if steps['pbt-scope'].exit == 'some' %}{{ steps['pbt-scope'].output.dir }}{% endif %}"
+    with:
+      output: "{{ steps['pbt-scope'].output.output }}"
+      findings: |
+        {% for f in steps.pbt.output.findings %}
+        - id: {{ f.id }} {{ f.title }}
+          where: {{ f.where }}
+          trigger: {{ f.trigger }}
+          outcome: {{ f.outcome }}
+        {% endfor %}
+
+  # always runs past a skipped audit (nothing in scope, no finding); a
+  # crashed step (failed/exhausted) leaves it unrun, so a caller's step fails
+  - id: pbt-settle
+    uses: pbt-settle
+    needs: [pbt-scope, pbt, pbt-verify]
+    # reads pbt-resolve's output too (its reason when blocked); a blocked
+    # resolve has settle run: the standalone run then parks waiting_human
+    # (D19, an unhandled exit), while implement's child run consumes the
+    # result step's exit in the caller
+    when: >-
+      (steps['pbt-resolve'].exit == 'done' or steps['pbt-resolve'].exit == 'blocked'
+       or steps['pbt-resolve'].exit == 'skipped')
+      and steps['pbt-scope'].exit != 'failed' and steps['pbt-scope'].exit != 'exhausted'
+      and steps.pbt.exit != 'failed' and steps.pbt.exit != 'exhausted'
+      and steps['pbt-verify'].exit != 'failed' and steps['pbt-verify'].exit != 'exhausted'

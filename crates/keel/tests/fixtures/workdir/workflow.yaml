@@ -1,0 +1,19 @@
+description: workdir fixture — setup returns the directory later steps run in
+defaults:
+  model: anthropic/claude-haiku-4-5
+workdir: "{{ steps.setup.output.dir }}"
+steps:
+  - id: setup
+    uses: setup
+  - id: say
+    uses: say
+    needs: [setup]
+  - id: build
+    needs: [say]
+    loop:
+      max_iterations: 1
+      until: steps.touch.exit == 'done'
+      steps:
+        - id: touch
+          uses: touch
+          with: { dir: "{{ run.workdir }}" }

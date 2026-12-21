@@ -1,0 +1,28 @@
+description: loopdemo fixture — script + agent(pi) + loop with marker script
+inputs:
+  ticket: { type: string }
+defaults:
+  model: anthropic/claude-haiku-4-5
+steps:
+  - id: t
+    uses: count
+  - id: a
+    uses: say
+    needs: [t]
+    when: steps.t.exit == 'done'
+    with: { ticket: "{{ inputs.ticket }}" }
+  - id: build
+    needs: [a]
+    loop:
+      max_iterations: 3
+      until: steps.v.exit == 'done'
+      steps:
+        - id: i
+          uses: iter
+          session: continue
+        - id: v
+          uses: marker
+          needs: [i]
+  - id: after
+    uses: count
+    needs: [build]
