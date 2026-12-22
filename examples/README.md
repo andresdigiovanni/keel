@@ -131,11 +131,9 @@ Every script node has tests, and `test_examples.py` checks that each
 workflow is self-contained and needs no MCP server:
 
 ```sh
-cd examples/workflows
-uv run --with pytest python -m pytest -q test_examples.py
-for w in implement review pbt mutation; do
-  (cd $w && LC_ALL=C uv run --with pytest --with pyyaml python -m pytest -q tests)
-done
+make -j test-examples            # all of them, from the repository's root
+make test-example-review         # one workflow's
 ```
 
-`LC_ALL=C` matters: some tests match git's English error messages.
+They need [uv](https://docs.astral.sh/uv/). To run pytest by hand, set
+`LC_ALL=C`: some tests match git's English error messages.

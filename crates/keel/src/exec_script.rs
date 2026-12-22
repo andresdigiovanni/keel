@@ -55,10 +55,22 @@ pub fn run_script(
     let stdout_path = dir.join(format!("attempt-{attempt}.out"));
     let stderr_path = dir.join(format!("attempt-{attempt}.err"));
     command
+        .stdin(Stdio::null())
         .stdout(Stdio::from(capture_file(&stdout_path)?))
         .stderr(Stdio::from(capture_file(&stderr_path)?));
 
-    let status = run_child(run, step, "script", &mut command, timeout)?;
+    let status = match run_child(run, step, "script", &mut command, timeout) {
+        // The system refuses the environment: running the step again never
+        // helps, so it is the step's failure and not keel's.
+        Err(e) if is_too_long(&e) => {
+            return Ok(failed_value(
+                String::new(),
+                String::new(),
+                too_long_message(inputs),
+            ));
+        }
+        status => status?,
+    };
 
     let stdout = read_capture(&stdout_path)?;
     let stderr = read_capture(&stderr_path)?;
@@ -86,6 +98,23 @@ pub fn run_script(
         .with_context(|| format!("failed to write {}", path.display()))?;
 
     Ok(outcome)
+}
+
+/// Whether a spawn failed because its arguments and environment are too big.
+fn is_too_long(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::ArgumentListTooLong)
+}
+
+fn too_long_message(inputs: &Value) -> String {
+    let largest = input_envs(inputs)
+        .into_iter()
+        .max_by_key(|(_, value)| value.len())
+        .map(|(name, value)| format!(" ({name} is the largest, {} KiB)", value.len() / 1024))
+        .unwrap_or_default();
+    format!(
+        "the inputs are too big for environment variables{largest}: write the text to a file under run.artifacts and pass its path"
+    )
 }
 
 /// Build the command for the node: `script:` relative to the node file's

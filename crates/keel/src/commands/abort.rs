@@ -1,4 +1,4 @@
-use crate::child::{freeze_tree, is_alive, signal};
+use crate::child::{kill_trees, still_running, unfinished_processes};
 use crate::keel_home::keel_home;
 use crate::run_store::{Event, RunStatus, RunStore};
 use anyhow::Result;
@@ -9,12 +9,13 @@ use std::path::Path;
 pub fn cmd_abort(run_id: &str) -> Result<i32> {
     let home = keel_home()?;
     let killed = abort_run(&home, run_id)?;
-    println!("run {run_id} aborted ({killed} processes killed)");
+    let noun = if killed == 1 { "process" } else { "processes" };
+    super::print_out(&format!("run {run_id} aborted ({killed} {noun} killed)\n"))?;
     Ok(0)
 }
 
-/// Kill the run's live processes (PIDs with ProcStarted and no ProcExited)
-/// and every process below them, and mark the run aborted — first doing the
+/// Kill the run's live processes (ProcStarted without ProcExited, and still
+/// the process that was started: never another one given its pid since) and every process below them, and mark the run aborted — first doing the
 /// same, recursively, to every
 /// child the run created that has not ended (`succeeded` or `aborted`):
 /// the one of a finished or replaced step too. A child whose state cannot
@@ -22,6 +23,11 @@ pub fn cmd_abort(run_id: &str) -> Result<i32> {
 /// processes below them).
 pub fn abort_run(home: &Path, run_id: &str) -> Result<usize> {
     let store = RunStore::open(home, run_id)?;
+    // A run that succeeded stays so, unless a keel is advancing it again (a
+    // `resume --from`): then its lock is taken.
+    if store.status() == Some(RunStatus::Succeeded) && store.lock_if_free()?.is_some() {
+        anyhow::bail!("run '{run_id}' already succeeded; there is nothing to abort");
+    }
     // The mark before anything else: the keel advancing the run (another
     // process) stops launching and recording, and kills whatever it starts
     // after this — so a process this abort does not see in the log below
@@ -36,36 +42,11 @@ pub fn abort_run(home: &Path, run_id: &str) -> Result<usize> {
         }
     }
 
-    let events = store.events()?;
-
-    // Live PIDs: last ProcStarted per step without a later ProcExited.
-    let mut alive: Vec<u32> = Vec::new();
-    for ev in &events {
-        match ev {
-            Event::ProcStarted { pid, .. } => {
-                alive.retain(|p| p != pid);
-                alive.push(*pid);
-            }
-            Event::ProcExited { pid, .. } => alive.retain(|p| p != pid),
-            _ => {}
-        }
-    }
-
+    let alive = still_running(&unfinished_processes(&store.events()?));
     killed += alive.len();
-    // The whole trees, frozen and taken before the first signal re-parents
-    // them; TERM is delivered once they are continued.
-    let mut tree: Vec<u32> = alive.iter().flat_map(|&pid| freeze_tree(pid)).collect();
-    signal(&tree, "TERM");
-    signal(&tree, "CONT");
-    // Give them up to 5 seconds, then SIGKILL what is left and anything a
-    // survivor started meanwhile.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < deadline && !tree.is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        tree.retain(|&pid| is_alive(pid));
-    }
-    let rest: Vec<u32> = tree.iter().flat_map(|&pid| freeze_tree(pid)).collect();
-    signal(&rest, "KILL");
+    kill_trees(&alive);
+    // What the agents just killed had spent.
+    crate::recovery::charge_interrupted(&store)?;
 
     let cost = store
         .read_state()

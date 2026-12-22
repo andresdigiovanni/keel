@@ -396,7 +396,8 @@ fn run_unhandled_exit_pauses_with_code_2() {
     assert!(events.iter().any(|e| matches!(
         e,
         Event::RunPaused {
-            reason: RunStatus::WaitingHuman
+            reason: RunStatus::WaitingHuman,
+            ..
         }
     )));
 }

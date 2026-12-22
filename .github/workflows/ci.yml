@@ -4,6 +4,7 @@ name: CI
 #   - lint:      rustfmt and clippy (warnings are errors),
 #   - test:      the test suite on Linux and macOS (no pi needed: tests use
 #                stub binaries; the real-pi acceptance tests are #[ignore]),
+#   - examples:  the example workflows' Python tests,
 #   - scripts:   shellcheck over install.sh and scripts/,
 #   - installer: packages a release build exactly as the Release workflow
 #                does and installs it with install.sh from a local copy.
@@ -50,6 +51,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: cargo test --locked
+
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - name: Python tests of the example workflows
+        run: make -j --output-sync test-examples
 
   scripts:
     runs-on: ubuntu-latest

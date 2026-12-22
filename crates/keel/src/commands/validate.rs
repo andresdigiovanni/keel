@@ -28,11 +28,11 @@ fn validate_all_print(name: Option<&str>, project_root: Option<&Path>, home: &Pa
     let mcp = pi_mcp();
     let issues = validate_all(project_root, home, pi_models.as_deref(), Some(&mcp), name)?;
     for issue in &issues {
-        println!("{issue}");
+        super::print_out(&format!("{issue}\n"))?;
     }
     match issues.len() {
         0 => {
-            println!("ok");
+            super::print_out("ok\n")?;
             Ok(0)
         }
         n => {

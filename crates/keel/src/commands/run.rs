@@ -1,12 +1,13 @@
 use super::Format;
+use super::stop::{last_stop, reason, resume_command};
 use super::summary::{print_json, run_summary};
 use super::workflows::{input_description, shown_type, usage_and_inputs};
 use crate::keel_home::{keel_home, pi_check, pi_mcp, pi_models};
 use crate::loader::{LoadedWorkflow, find_project_keel, load_workflow};
-use crate::model::StepDef;
+use crate::model::{NodeDef, StepDef};
 use crate::planner::{AdvanceOutcome, Budget, PauseReason, advance};
 use crate::real_runner::RealRunner;
-use crate::run_store::{Event, ParentRef, RunStatus, RunStore};
+use crate::run_store::{Event, ParentRef, RunStatus, RunStore, Stop};
 use crate::template::RunCtx;
 use crate::validate::{validate_called, validate_dir};
 use anyhow::{Context, Result, anyhow, bail};
@@ -212,14 +213,31 @@ pub(crate) fn execute_quiet(
         let mut awaiting = awaiting_approvals.clone();
         awaiting.extend(questions.iter().map(|q| q.step.clone()));
         awaiting.extend(children.iter().map(|(step, ..)| step.clone()));
+        let messages = approval_messages(&awaiting_approvals, &events, &run_id);
+        let stop = match outcome.status {
+            RunStatus::WaitingHuman => last_stop(events.iter()),
+            _ => None,
+        };
         // The run's own commands first — the spec's order — then the
         // children it waits on.
         let mut continue_lines = Vec::new();
         if outcome.status == RunStatus::WaitingInput {
             if !awaiting_approvals.is_empty() {
-                continue_lines.push(format!(
-                    "keel approve {run_id} [step] [--exit <exit>] | keel reject {run_id} [step]"
-                ));
+                for step in &awaiting_approvals {
+                    // Named only when there is a choice.
+                    let named = match awaiting_approvals.len() {
+                        1 => String::new(),
+                        _ => format!(" {step}"),
+                    };
+                    let node = lw.def.find_step(step).and_then(|s| lw.nodes.get(&s.uses));
+                    if let Some(NodeDef::Approval(a)) = node {
+                        continue_lines.extend(a.exits.iter().map(|exit| match exit.as_str() {
+                            "done" => format!("keel approve {run_id}{named}"),
+                            "rejected" => format!("keel reject {run_id}{named}"),
+                            exit => format!("keel approve {run_id}{named} --exit {exit}"),
+                        }));
+                    }
+                }
             }
             if !questions.is_empty() {
                 continue_lines.push(format!(
@@ -236,7 +254,10 @@ pub(crate) fn execute_quiet(
                 Some(PauseReason::Human { exit, .. }) if exit == "waiting_human"
             )
         {
-            continue_lines.push(format!("keel resume {run_id} --from <step>"));
+            continue_lines.push(match &stop {
+                Some(stop) => resume_command(stop, lw, &run_id),
+                None => format!("keel resume {run_id} --from <step>"),
+            });
         }
         // A waiting child is shown; resuming this run is what moves on
         // one that is not — however many wait on this run, once.
@@ -278,6 +299,8 @@ pub(crate) fn execute_quiet(
                 outcome.status,
                 cost_usd,
                 &awaiting,
+                &messages,
+                stop.as_ref(),
                 &continue_lines,
                 show_artifacts,
                 report.as_deref(),
@@ -319,11 +342,11 @@ pub(crate) fn execute_quiet(
                 match summary.as_mut() {
                     Some(summary) => {
                         summary["parent"] =
-                            serde_json::json!({ "run_id": parent.run, "error": e.to_string() });
+                            serde_json::json!({ "run_id": parent.run, "error": format!("{e:#}") });
                     }
                     None => {
                         let _ =
-                            writeln!(std::io::stderr(), "run {} not continued: {e}", parent.run);
+                            writeln!(std::io::stderr(), "run {} not continued: {e:#}", parent.run);
                         let _ = writeln!(
                             std::io::stderr(),
                             "  continue    keel resume {}",
@@ -339,7 +362,7 @@ pub(crate) fn execute_quiet(
     // the whole thing ended — but one that could not be continued, or that
     // has no parent, is itself the outermost (spec, "stdout").
     if let (Some(lines), false) = (own_result, continued) {
-        print!("{lines}");
+        super::print_out(&lines)?;
     }
     Ok((result, summary))
 }
@@ -478,10 +501,36 @@ fn collect_steps<'a>(steps: &'a [StepDef], out: &mut Vec<&'a StepDef>) {
     }
 }
 
+/// What each of `steps` asks to approve, its lines after `<step>:` when
+/// several wait; a long message is cut, and `keel runs-show` has it whole.
+fn approval_messages(steps: &[String], events: &[Event], run_id: &str) -> Vec<String> {
+    const SHOWN: usize = 20;
+    let mut out = Vec::new();
+    for step in steps {
+        let message = events.iter().rev().find_map(|ev| match ev {
+            Event::StepMessage { step: s, text } if s == step => Some(text.as_str()),
+            _ => None,
+        });
+        if steps.len() > 1 {
+            out.push(format!("{step}:"));
+        }
+        let lines: Vec<&str> = message.unwrap_or_default().trim_end().lines().collect();
+        out.extend(lines.iter().take(SHOWN).map(|l| l.to_string()));
+        if lines.len() > SHOWN {
+            out.push(format!(
+                "… {} more lines: keel runs-show {run_id}",
+                lines.len() - SHOWN
+            ));
+        }
+    }
+    out
+}
+
 /// The spec's summary block, from the separator to the last label:
 /// `<glyph> <status> · <duration> · <tokens> · <cost> of <limit>` (spec
 /// 2026-12-18-progress-ux, "Bloque de resumen"), then `steps` (ok ·
-/// retried · failed), `slowest`, `costliest`, `waiting`, `continue`,
+/// retried · failed), `slowest`, `costliest`, `waiting` (with the approvals'
+/// `messages`), `stopped` (why it waits on a human), `continue`,
 /// `artifacts` (when nothing went to stdout), `details`, `report` (when
 /// a short result went to stdout) and `error`.
 #[allow(clippy::too_many_arguments)]
@@ -492,6 +541,8 @@ fn summary_block(
     status: RunStatus,
     cost_limit: f64,
     awaiting: &[String],
+    messages: &[String],
+    stop: Option<&Stop>,
     continue_lines: &[String],
     show_artifacts: bool,
     report: Option<&Path>,
@@ -503,6 +554,7 @@ fn summary_block(
         RunStatus::WaitingInput => ("?", "waiting_input"),
         RunStatus::WaitingHuman => ("■", "waiting_human"),
         RunStatus::Running => ("…", "running"),
+        RunStatus::Interrupted => ("…", "interrupted"),
     };
     let mut first = format!("{glyph} {word}");
     let started = super::runs::timestamp(state.get("started_at"));
@@ -597,6 +649,12 @@ fn summary_block(
     }
     if !awaiting.is_empty() {
         lines.push(format!("{}{}", label("waiting"), awaiting.join(", ")));
+        for line in messages {
+            lines.push(format!("{}{line}", " ".repeat(14)).trim_end().to_string());
+        }
+    }
+    if let Some(stop) = stop {
+        lines.push(format!("{}{}", label("stopped"), reason(stop)));
     }
     for (i, line) in continue_lines.iter().enumerate() {
         let prefix = if i == 0 {
@@ -772,6 +830,7 @@ pub(crate) fn advance_run(
     pi_bin: Option<&Path>,
     interactive: bool,
 ) -> Result<AdvanceOutcome> {
+    crate::recovery::recover(store)?;
     let run_ctx = RunCtx {
         id: store.run_id(),
         artifacts: store.artifacts(),
@@ -798,8 +857,16 @@ pub fn cmd_run(
     pi_bin: Option<PathBuf>,
     format: Format,
 ) -> Result<i32> {
-    pi_check(pi_bin.as_deref())?;
     let (lw, home, cwd) = locate(name)?;
+    let source = crate::loader::WorkflowSource::live(find_project_keel(&cwd).as_deref(), &home);
+    if has_agents(&lw)
+        || crate::calls::called(&lw, &source)
+            .workflows
+            .values()
+            .any(has_agents)
+    {
+        pi_check(pi_bin.as_deref())?;
+    }
     let parsed: Vec<(String, String)> = inputs
         .iter()
         .map(|kv| match kv.split_once('=') {
@@ -820,6 +887,11 @@ pub fn cmd_run(
     };
     let result = run_workflow(&lw, &cwd, &home, parsed, pi_bin.as_deref(), format)?;
     Ok(result.code)
+}
+
+/// Whether the workflow holds an agent node, which needs pi.
+fn has_agents(lw: &LoadedWorkflow) -> bool {
+    lw.nodes.values().any(|n| matches!(n, NodeDef::Agent(_)))
 }
 
 /// The workflow `keel run <name>` runs from the current folder, with
@@ -1065,23 +1137,45 @@ pub(crate) fn resolve_inputs(
     Ok(Value::Object(obj))
 }
 
-/// `<workflow>-<YYYYMMDD-HHMMSS>-<4 hex>`.
+/// `<workflow>-<YYYYMMDD-HHMMSS>-<4 hex>`. The hex digits count up from a
+/// random start, so runs this process creates at once never share an id
+/// (digits off the clock did: macOS's ticks in microseconds).
 pub(crate) fn new_run_id(workflow: &str) -> String {
-    let now = chrono::Local::now();
-    let stamp = now.format("%Y%m%d-%H%M%S");
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    format!("{workflow}-{stamp}-{:04x}", nanos as u16)
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    use std::sync::LazyLock;
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: LazyLock<AtomicU16> =
+        LazyLock::new(|| AtomicU16::new(RandomState::new().build_hasher().finish() as u16));
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    format!(
+        "{workflow}-{stamp}-{:04x}",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 pub(crate) fn status_word(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Running => "running",
+        RunStatus::Interrupted => "interrupted",
         RunStatus::WaitingInput => "waiting_input",
         RunStatus::WaitingHuman => "waiting_human",
         RunStatus::Succeeded => "succeeded",
         RunStatus::Aborted => "aborted",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_run_id;
+
+    #[test]
+    fn run_ids_made_at_once_are_all_different() {
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let make = || (0..5000).map(|_| new_run_id("wf")).collect::<Vec<_>>();
+            let all: Vec<_> = (0..4).map(|_| s.spawn(make)).collect();
+            all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        let different: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(different.len(), ids.len());
     }
 }

@@ -40,6 +40,8 @@ pub(crate) fn resume_quiet(
     // The lock is ours: no keel advances the run, so an abort mark is an
     // earlier abort's, and the resumed run advances again.
     store.clear_aborted()?;
+    // Before `--from` drops the steps the interrupted executions belong to.
+    crate::recovery::recover(&store)?;
 
     // `--from <step>`: invalidate that step and every transitive dependent
     // (append-only events; recovery ignores their earlier finishes).
@@ -105,8 +107,11 @@ pub(crate) fn load_frozen(store: &RunStore) -> Result<(LoadedWorkflow, PathBuf)>
     }
 
     // The frozen copy: resume never loads the live workflow folder (spec).
-    let lw = crate::loader::load_workflow_dir(&store.root.join("workflow"), Some(run_id.as_str()))
-        .context("failed to load the run's workflow copy")?;
+    let lw = crate::loader::load_workflow_dir(
+        &store.root.join("workflow"),
+        Some(store.workflow().as_deref().unwrap_or(&run_id)),
+    )
+    .context("failed to load the run's workflow copy")?;
 
     // A copy the current keel cannot run (e.g. frozen in an older node
     // layout) is refused before anything is appended to the run.

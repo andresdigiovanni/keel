@@ -74,6 +74,51 @@ fn render_in(env: &Environment<'_>, tpl: &str, ctx: &Ctx) -> Result<String> {
         .map_err(|e| anyhow::anyhow!("{}: {e}", snippet(tpl)))
 }
 
+/// `value` with every string in it, however deep in lists and objects,
+/// rendered as a template; keys and other literals stay as they are.
+pub fn render_value(value: &serde_json::Value, ctx: &Ctx) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    Ok(match value {
+        Value::String(tpl) => Value::String(render_strict(tpl, ctx)?),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| render_value(v, ctx))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), render_value(v, ctx)?)))
+                .collect::<Result<_>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// Every string in `value`, however deep in lists and objects.
+pub(crate) fn strings_in(value: &serde_json::Value) -> Vec<&str> {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => vec![s],
+        Value::Array(items) => items.iter().flat_map(strings_in).collect(),
+        Value::Object(fields) => fields.values().flat_map(strings_in).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `text` holds a template expression or tag.
+pub(crate) fn is_template(text: &str) -> bool {
+    text.contains("{{") || text.contains("{%")
+}
+
+/// The expression of a template that is nothing but one `{{ … }}`.
+pub(crate) fn lone_expression(tpl: &str) -> Option<&str> {
+    let expr = tpl.trim().strip_prefix("{{")?.strip_suffix("}}")?;
+    (!is_template(expr) && !expr.contains("}}") && !expr.starts_with('-') && !expr.ends_with('-'))
+        .then_some(expr)
+}
+
 /// Evaluate `when:`/`until:` as a boolean expression: only a real boolean
 /// result counts, never a string spelled like one ("True").
 pub fn eval_expr(expr: &str, ctx: &Ctx) -> Result<bool> {

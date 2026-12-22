@@ -1,5 +1,5 @@
 pub mod calls;
-mod child;
+pub mod child;
 pub mod commands;
 pub mod exec_approval;
 pub mod exec_ask;
@@ -11,6 +11,7 @@ pub mod loader;
 pub mod model;
 pub mod planner;
 pub mod real_runner;
+pub mod recovery;
 pub mod redact;
 pub mod run_store;
 pub mod template;

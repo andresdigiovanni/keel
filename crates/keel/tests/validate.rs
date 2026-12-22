@@ -2318,3 +2318,206 @@ fn a_step_with_its_own_workdir_may_start_before_the_workflow_workdirs_producer()
         "issues: {issues:?}"
     );
 }
+
+const AGENT: &str = "---\ntype: agent\n---\nWork.\n";
+const DEFAULTS: &str = "defaults: { model: anthropic/m }\n";
+
+/// The one issue of `steps` (over the nodes `a` and `b`, agents; `b` takes
+/// `x`), without its file; `None` when valid.
+fn ref_issue(steps: &str) -> Option<String> {
+    let b = "---\ntype: agent\ninputs: { x: { type: string, default: \"\" } }\n---\nWork.\n";
+    let issues = issues_for(
+        &format!("{DEFAULTS}steps:\n{steps}"),
+        &[("a", AGENT), ("b", b)],
+    );
+    assert!(issues.len() <= 1, "{issues:?}");
+    issues
+        .into_iter()
+        .next()
+        .map(|i| i.split_once("workflow.yaml:").unwrap().1.to_string())
+}
+
+#[test]
+fn reading_a_step_that_may_not_have_ended_is_reported_with_the_missing_need() {
+    let read = "with: { x: \"{{ steps.a.exit }}\" }";
+    let cases = [
+        (
+            format!("  - {{ id: a, uses: a }}\n  - {{ id: b, uses: b, {read} }}\n"),
+            "steps.b.with.x: step 'a' may not have ended when 'b' starts: add 'a' to the needs of 'b'",
+        ),
+        // Read from a loop's body: the loop is what must wait.
+        (
+            format!(
+                "  - {{ id: a, uses: a }}\n  - id: l\n    loop:\n      until: steps.b.exit == 'done'\n      steps:\n        - {{ id: b, uses: b, {read} }}\n"
+            ),
+            "steps.b.with.x: step 'a' may not have ended when 'b' starts: add 'a' to the needs of 'l'",
+        ),
+        // Read into a loop's body from outside: the loop is what to wait for.
+        (
+            format!(
+                "  - id: l\n    loop:\n      until: steps.a.exit == 'done'\n      steps:\n        - {{ id: a, uses: a }}\n  - {{ id: b, uses: b, {read} }}\n"
+            ),
+            "steps.b.with.x: step 'a' may not have ended when 'b' starts: add 'l' to the needs of 'b'",
+        ),
+        (
+            "  - { id: b, uses: b, with: { x: \"{{ steps.b.exit }}\" } }\n".to_string(),
+            "steps.b.with.x: step 'b' may not have ended when 'b' starts: a step cannot read itself or the loop or foreach it is in",
+        ),
+    ];
+    for (steps, expected) in cases {
+        assert_eq!(ref_issue(&steps).as_deref(), Some(expected), "{steps}");
+    }
+}
+
+#[test]
+fn reading_a_step_that_has_ended_is_valid_however_the_step_got_after_it() {
+    let read = "with: { x: \"{{ steps.a.exit }}\" }";
+    for steps in [
+        // Through another step's needs.
+        format!(
+            "  - {{ id: a, uses: a }}\n  - {{ id: m, uses: a, needs: [a] }}\n  - {{ id: b, uses: b, needs: [m], {read} }}\n"
+        ),
+        // Through the needs of the loop around it.
+        format!(
+            "  - {{ id: a, uses: a }}\n  - id: l\n    needs: [a]\n    loop:\n      until: steps.b.exit == 'done'\n      steps:\n        - {{ id: b, uses: b, {read} }}\n"
+        ),
+        // The body of a loop it needs.
+        format!(
+            "  - id: l\n    loop:\n      until: steps.a.exit == 'done'\n      steps:\n        - {{ id: a, uses: a }}\n  - {{ id: b, uses: b, needs: [l], {read} }}\n"
+        ),
+        // Its `when` waits for it.
+        format!(
+            "  - {{ id: a, uses: a }}\n  - {{ id: b, uses: b, when: steps.a.exit == 'done', {read} }}\n"
+        ),
+    ] {
+        assert_eq!(ref_issue(&steps), None, "{steps}");
+    }
+}
+
+/// The issues of one agent node with `frontmatter`, without their file.
+fn agent_issues(frontmatter: &str) -> Vec<String> {
+    issues_for(
+        &format!("{DEFAULTS}steps:\n  - {{ id: a, uses: a }}\n"),
+        &[(
+            "a",
+            &format!("---\ntype: agent\n{frontmatter}\n---\nWork.\n"),
+        )],
+    )
+    .into_iter()
+    .map(|i| i.split_once("NODE.md:").unwrap().1.to_string())
+    .collect()
+}
+
+#[test]
+fn what_an_agent_could_never_run_with_is_reported() {
+    for (frontmatter, expected) in [
+        ("exits: []", "exits: exits must not be empty"),
+        ("exits: [ok, ok]", "exits: duplicate exit 'ok'"),
+        (
+            "output_schema: { type: objct }",
+            "output_schema: invalid JSON Schema at /type: ",
+        ),
+        (
+            "inputs: { n: { type: integer, default: x } }",
+            "inputs.n: the default does not match the schema: ",
+        ),
+        (
+            "tools: [Read]",
+            "tools: unknown tool 'Read' (expected read, ",
+        ),
+        (
+            "tools: [keel_ask]",
+            "tools: unknown tool 'keel_ask' (set ask: true",
+        ),
+        (
+            "tools: [mcp__s__t]",
+            "tools: unknown tool 'mcp__s__t' (list MCP tools under mcp:",
+        ),
+        ("skills: [nope]", "skills: skill not found: "),
+        (
+            "skills: [../../../s]",
+            "skills: skill '../../../s' is outside the workflow folder",
+        ),
+        (
+            "limits: { timeout_min: 0 }",
+            "limits.timeout_min: must be at least 1",
+        ),
+        (
+            "limits: { max_attempts: 0 }",
+            "limits.max_attempts: must be at least 1",
+        ),
+        (
+            "limits: { cost_usd: -1 }",
+            "limits.cost_usd: must be 0 or more",
+        ),
+        (
+            "limits: { cost_usd: .nan }",
+            "limits.cost_usd: must be 0 or more",
+        ),
+    ] {
+        let issues = agent_issues(frontmatter);
+        assert!(
+            issues.len() == 1 && issues[0].starts_with(expected),
+            "{frontmatter}: {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn the_limits_of_the_run_and_of_defaults_are_checked() {
+    let issues = issues_for(
+        "defaults: { model: anthropic/m, limits: { timeout_min: 0 } }\nlimits: { cost_usd: -5, concurrency: 0 }\nsteps:\n  - { id: a, uses: a, limits: { max_attempts: 0 } }\n",
+        &[("a", AGENT)],
+    );
+    for field in [
+        "limits.cost_usd",
+        "limits.concurrency",
+        "defaults.limits.timeout_min",
+        "steps.a.limits.max_attempts",
+    ] {
+        let at = format!("workflow.yaml:{field}: must be");
+        assert!(
+            issues.iter().any(|i| i.contains(&at)),
+            "{field}: {issues:?}"
+        );
+    }
+    assert_eq!(issues.len(), 4, "{issues:?}");
+}
+
+#[test]
+fn with_literals_are_checked_against_the_inputs_schema() {
+    let node = "---\ntype: agent\ninputs: { n: { type: integer }, l: { type: array, default: [] } }\n---\nWork.\n";
+    let check = |with: &str| {
+        issues_for(
+            &format!("{DEFAULTS}steps:\n  - {{ id: a, uses: a, with: {with} }}\n"),
+            &[("a", node)],
+        )
+    };
+    // Text for an integer is read as JSON, as `-i` values are.
+    assert!(check("{ n: \"5\" }").is_empty());
+    assert!(check("{ n: 5, l: [\"{{ run.id }}\"] }").is_empty());
+    let issues = check("{ n: five }");
+    assert!(
+        issues.len() == 1
+            && issues[0].contains("steps.a.with.n: ")
+            && issues[0].contains("(input 'n' of node a)"),
+        "{issues:?}"
+    );
+    // A template inside a list is one, and is checked as such.
+    let issues = check("{ n: 5, l: [\"{{ inputs.nope }}\"] }");
+    assert!(
+        issues.len() == 1 && issues[0].contains("steps.a.with.l: "),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn the_example_workflows_are_valid() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["implement", "review", "pbt", "mutation"] {
+        assert!(examples.join("workflows").join(name).is_dir(), "{name}");
+    }
+    // Laid out as a keel home: `<home>/workflows/<name>/`.
+    let issues = keel::commands::validate::validate_all(None, &examples, None, None, None).unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+}

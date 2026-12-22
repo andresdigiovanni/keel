@@ -17,10 +17,23 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Running,
+    /// Recorded as `Running`, but no keel advances it: killed, or crashed.
+    /// Only shown, never recorded.
+    Interrupted,
     WaitingInput,
     WaitingHuman,
     Succeeded,
     Aborted,
+}
+
+/// What parked a run on a human: a step whose exit nothing handled, or one
+/// the run's cost limit kept from starting (no `exit`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stop {
+    pub step: String,
+    pub exit: Option<String>,
+    /// The run's cost limit, when it was reached.
+    pub cost_limit_usd: Option<f64>,
 }
 
 /// One event in the run's append-only log. `Proc*` events are emitted by the
@@ -93,6 +106,15 @@ pub enum Event {
         iteration: u32,
         answer: String,
     },
+    /// An agent execution keel never saw end (it was killed, or the run
+    /// aborted) had already spent this: the step is still to run, but the
+    /// cost counts for the step and the run.
+    StepInterrupted {
+        step: String,
+        iteration: u32,
+        cost_usd: f64,
+        usage: serde_json::Value,
+    },
     RunFinished {
         status: RunStatus,
         cost_usd: f64,
@@ -101,6 +123,9 @@ pub enum Event {
     /// approval; `snapshot_state` maps `reason` onto the run status.
     RunPaused {
         reason: RunStatus,
+        /// Why, on a pause for a human that a step of the run caused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<Stop>,
     },
     /// A step (and its transitive dependents) will re-run: `keel resume
     /// --from` emits it before advancing so `recover_from_events` ignores
@@ -127,6 +152,11 @@ pub enum Event {
     ProcStarted {
         step: String,
         pid: u32,
+        /// What tells the process from a later one given the same pid
+        /// (`child::process_identity`); absent when it could not be read,
+        /// and then nothing is ever signalled on the pid's word alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started: Option<String>,
     },
     ProcExited {
         step: String,
@@ -255,12 +285,18 @@ impl RunStore {
         launch_dir: &Path,
         inputs: &serde_json::Value,
     ) -> Result<Self> {
-        let root = home.join("history").join(id);
-        if root.exists() {
-            bail!("run '{id}' already exists");
+        let history = home.join("history");
+        let root = history.join(id);
+        std::fs::create_dir_all(&history)
+            .with_context(|| format!("failed to create {}", history.display()))?;
+        // Creating the folder is what claims the id: of two runs that got the
+        // same one at once, only one goes on.
+        if let Err(e) = std::fs::create_dir(&root) {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                bail!("run '{id}' already exists");
+            }
+            return Err(e).with_context(|| format!("failed to create {}", root.display()));
         }
-        std::fs::create_dir_all(&root)
-            .with_context(|| format!("failed to create {}", root.display()))?;
 
         let frozen = root.join("workflow");
         copy_dir_recursive(workflow_dir, &frozen).with_context(|| {
@@ -291,11 +327,71 @@ impl RunStore {
         Ok(store)
     }
 
+    /// The run id a person's `text` names: an id; `last`, the newest run
+    /// launched from `cwd` that no other run created; or the start or the end
+    /// of one id, at least 4 characters (`budget-2026`, `c506`).
+    pub fn resolve(home: &Path, text: &str, cwd: Option<&Path>) -> Result<String> {
+        const SHORTEST: usize = 4;
+        let history = home.join("history");
+        let mut ids: Vec<String> = std::fs::read_dir(&history)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        if ids.iter().any(|id| id == text) {
+            return Ok(text.to_string());
+        }
+        if text == "last" {
+            let cwd = cwd.context("failed to read the current directory")?;
+            for run in Self::list_in(home, Some(cwd))? {
+                if Self::open(home, &run.id)?.parent()?.is_none() {
+                    return Ok(run.id);
+                }
+            }
+            bail!(
+                "no runs in {} (keel runs --all lists every run)",
+                cwd.display()
+            );
+        }
+        if text.chars().count() < SHORTEST {
+            // What no id could be is `open`'s to refuse.
+            return Ok(text.to_string());
+        }
+        ids.retain(|id| id.starts_with(text) || id.ends_with(text));
+        ids.sort();
+        match ids.as_slice() {
+            [] => Ok(text.to_string()),
+            [one] => Ok(one.clone()),
+            many => {
+                let shown: Vec<&str> = many.iter().rev().take(5).map(String::as_str).collect();
+                let more = match many.len() - shown.len() {
+                    0 => String::new(),
+                    n => format!(", and {n} more"),
+                };
+                bail!("'{text}' names several runs: {}{more}", shown.join(", "))
+            }
+        }
+    }
+
     /// Open an existing run directory.
     pub fn open(home: &Path, id: &str) -> Result<Self> {
+        // An id is one folder name: `..` or `` would open something else.
+        let mut parts = Path::new(id).components();
+        let is_name = matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(name)), None) if name == id
+        );
+        if !is_name {
+            bail!("'{id}' is not a run id (keel runs --all lists them)");
+        }
         let root = home.join("history").join(id);
         if !root.is_dir() {
-            bail!("run '{id}' not found at {}", root.display());
+            bail!(
+                "run '{id}' not found at {} (keel runs --all lists every run)",
+                root.display()
+            );
         }
         Ok(Self { root })
     }
@@ -319,7 +415,16 @@ impl RunStore {
             .truncate(false)
             .open(&path)
             .with_context(|| format!("failed to open {}", path.display()))?;
-        match fs2::FileExt::try_lock_exclusive(&file) {
+        // `is_advancing` holds the lock for an instant: worth another try.
+        let mut locked = fs2::FileExt::try_lock_exclusive(&file);
+        for _ in 0..3 {
+            if locked.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            locked = fs2::FileExt::try_lock_exclusive(&file);
+        }
+        match locked {
             Ok(()) => {
                 // No process of keel writes the run now: an event line a
                 // crash cut short is dropped before anything is appended
@@ -330,6 +435,24 @@ impl RunStore {
             }
             Err(e) if e.kind() == fs2::lock_contended_error().kind() => Ok(None),
             Err(e) => Err(e).with_context(|| format!("failed to lock {}", path.display())),
+        }
+    }
+
+    /// Whether a keel holds the run's lock now. Writes nothing.
+    fn is_advancing(&self) -> bool {
+        let Ok(file) = std::fs::File::open(self.root.join("lock")) else {
+            return false;
+        };
+        fs2::FileExt::try_lock_shared(&file)
+            .is_err_and(|e| e.kind() == fs2::lock_contended_error().kind())
+    }
+
+    /// `status` as a person should read it: a `Running` nobody advances is
+    /// `Interrupted`.
+    pub(crate) fn shown_status(&self, status: RunStatus) -> RunStatus {
+        match status {
+            RunStatus::Running if !self.is_advancing() => RunStatus::Interrupted,
+            other => other,
         }
     }
 
@@ -407,9 +530,10 @@ impl RunStore {
                     {
                         acc.started_at = Some(*at);
                     }
-                    // The run is (again) in flight: a run_finished time no
-                    // longer holds.
+                    // The run is (again) in flight: a run_finished time and
+                    // cost no longer hold.
                     finished_at = None;
+                    run_cost = None;
                 }
                 Event::StepFinished {
                     step,
@@ -436,7 +560,7 @@ impl RunStore {
                     run_cost = Some(*cost_usd);
                     finished_at = *at;
                 }
-                Event::RunPaused { reason } => {
+                Event::RunPaused { reason, .. } => {
                     status = *reason;
                     // A paused run has not ended (it can be resumed).
                     finished_at = None;
@@ -447,6 +571,20 @@ impl RunStore {
                     let acc = steps.entry(step.clone()).or_default();
                     acc.cost_usd += cost_usd;
                     step_cost_total += cost_usd;
+                }
+                Event::StepInterrupted {
+                    step,
+                    cost_usd,
+                    usage,
+                    ..
+                } => {
+                    let acc = steps.entry(step.clone()).or_default();
+                    acc.cost_usd += cost_usd;
+                    step_cost_total += cost_usd;
+                    if let Some(t) = usage.get("totalTokens").and_then(|t| t.as_f64()) {
+                        acc.tokens = Some(acc.tokens.unwrap_or(0) + t as u64);
+                    }
+                    run_cost = None;
                 }
                 Event::StepAnswered {
                     step, iteration, ..
@@ -472,7 +610,7 @@ impl RunStore {
                     });
                 }
                 Event::StepMessage { text, .. } => messages.push(text),
-                Event::ProcStarted { step, pid } => {
+                Event::ProcStarted { step, pid, .. } => {
                     steps.entry(step.clone()).or_default().alive.push(*pid);
                 }
                 Event::ProcExited { step, pid } => {
@@ -722,7 +860,11 @@ impl RunStore {
             let bytes = std::fs::read(&state_path)
                 .with_context(|| format!("failed to read {}", state_path.display()))?;
             match serde_json::from_slice::<RunMeta>(&bytes) {
-                Ok(meta) => metas.push(meta),
+                Ok(mut meta) => {
+                    let store = RunStore { root: entry.path() };
+                    meta.status = store.shown_status(meta.status);
+                    metas.push(meta);
+                }
                 Err(err) => eprintln!(
                     "keel: skipping {}: {:#}",
                     state_path.display(),
@@ -832,7 +974,8 @@ impl RunStore {
             .open_children()?
             .into_iter()
             .map(|(step, run)| {
-                let status = self.sibling(&run).status();
+                let child = self.sibling(&run);
+                let status = child.status().map(|s| child.shown_status(s));
                 (step, run, status)
             })
             .collect())
@@ -849,6 +992,11 @@ impl RunStore {
                 _ => None,
             })
             .collect())
+    }
+
+    /// The workflow the run runs, as its `state.json` names it.
+    pub(crate) fn workflow(&self) -> Option<String> {
+        Some(self.read_state().ok()?["workflow"].as_str()?.to_string())
     }
 
     /// The run's status as its `state.json` holds it; `None` when it

@@ -109,6 +109,7 @@ pub(crate) fn awaiting_steps(events: &[Event]) -> Result<Vec<String>> {
         match ev {
             Event::RunPaused {
                 reason: RunStatus::WaitingInput,
+                ..
             } => {
                 paused = true;
             }

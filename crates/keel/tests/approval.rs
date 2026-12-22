@@ -138,7 +138,8 @@ fn wait_approval_non_interactive_parks_the_run_with_the_message() {
     assert!(events.iter().any(|ev| matches!(
         ev,
         Event::RunPaused {
-            reason: RunStatus::WaitingInput
+            reason: RunStatus::WaitingInput,
+            ..
         }
     )));
     let state = store.read_state().expect("state");
@@ -172,7 +173,8 @@ fn wait_approval_interactive_without_a_real_tty_falls_back_to_pending() {
     assert!(events.iter().any(|ev| matches!(
         ev,
         Event::RunPaused {
-            reason: RunStatus::WaitingInput
+            reason: RunStatus::WaitingInput,
+            ..
         }
     )));
     assert_eq!(

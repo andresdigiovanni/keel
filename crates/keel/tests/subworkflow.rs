@@ -847,6 +847,7 @@ fn the_continue_lines_list_each_waiting_child_and_resume_the_parent_once() {
         child
             .append(&Event::RunPaused {
                 reason: RunStatus::Running,
+                stop: None,
             })
             .unwrap();
         child.snapshot_state().unwrap();
@@ -1250,6 +1251,7 @@ fn the_paused_report_tells_to_resume_the_parent_of_a_child_that_is_not_waiting()
     child
         .append(&Event::RunPaused {
             reason: RunStatus::Running,
+            stop: None,
         })
         .unwrap();
     child.snapshot_state().unwrap();
@@ -1358,18 +1360,15 @@ fn the_paused_report_names_the_child_and_how_to_resume_a_parent_with_a_failed_st
         "{text}"
     );
     assert!(
-        text.lines().any(|l| l
-            == format!(
-                "  continue    keel resume {} --from <step>",
-                parent.run_id()
-            )),
+        text.lines()
+            .any(|l| l == format!("  continue    keel resume {} --from bad", parent.run_id())),
         "{text}"
     );
     // The spec's order: the run's own commands first (`--from` here),
     // then the children it waits on.
     let from_at = text
         .lines()
-        .position(|l| l.contains(format!("keel resume {} --from <step>", parent.run_id()).as_str()))
+        .position(|l| l.contains(format!("keel resume {} --from bad", parent.run_id()).as_str()))
         .unwrap();
     let child_at = text
         .lines()

@@ -15,10 +15,14 @@ use std::path::Path;
 /// exit and output (its last recorded iteration) and, while it waits for
 /// approval, the steps awaiting a decision with their message and exits,
 /// and — parked on a human or an input — the child run of each open
-/// step, with its status (`null` when it cannot be read). `lw` is the
+/// step, with its status (`null` when it cannot be read); `stopped` is what
+/// parked it on a human (`{step, exit, cost_limit_usd}`), else `null`. `lw` is the
 /// run's workflow, for the exits of its approval nodes.
 pub fn run_summary(store: &RunStore, lw: &LoadedWorkflow) -> Result<Value> {
-    let state = store.read_state()?;
+    let mut state = store.read_state()?;
+    if let Ok(status) = serde_json::from_value(state["status"].clone()) {
+        state["status"] = json!(store.shown_status(status));
+    }
     let mut steps = Map::new();
     if let Some(recorded) = state["steps"].as_object() {
         for (id, st) in recorded {
@@ -91,6 +95,11 @@ pub fn run_summary(store: &RunStore, lw: &LoadedWorkflow) -> Result<Value> {
         }
     }
 
+    let stopped = match state["status"].as_str() {
+        Some("waiting_human") => super::stop::last_stop(store.events()?.iter()),
+        _ => None,
+    };
+
     Ok(json!({
         "run_id": store.run_id(),
         "workflow": state["workflow"],
@@ -100,6 +109,7 @@ pub fn run_summary(store: &RunStore, lw: &LoadedWorkflow) -> Result<Value> {
         "artifacts": store.artifacts().display().to_string(),
         "steps": steps,
         "awaiting": awaiting,
+        "stopped": stopped,
     }))
 }
 
@@ -127,6 +137,5 @@ pub fn runs_list(home: &Path, folder: Option<&Path>) -> Result<Value> {
 
 /// Print `value` as the command's one JSON document.
 pub(crate) fn print_json(value: &Value) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
+    super::print_out(&format!("{}\n", serde_json::to_string_pretty(value)?))
 }

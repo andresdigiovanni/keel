@@ -371,10 +371,10 @@ pub fn cmd_workflows(name: Option<&str>, format: Format) -> Result<i32> {
         let lw = load_workflow(name, project_root.as_deref(), &home)?;
         match format {
             Format::Json => print_json(&workflow_detail_json(&lw))?,
-            Format::Text => print!(
-                "{}",
-                render_workflow_detail(&lw, std::env::home_dir().as_deref())
-            ),
+            Format::Text => super::print_out(&render_workflow_detail(
+                &lw,
+                std::env::home_dir().as_deref(),
+            ))?,
         }
         return Ok(0);
     }
@@ -386,17 +386,14 @@ pub fn cmd_workflows(name: Option<&str>, format: Format) -> Result<i32> {
         .map(|(w, _)| usize::from(w.0));
     match format {
         Format::Json => print_json(&workflows_json(&list))?,
-        Format::Text => print!(
-            "{}",
-            render_workflows(
-                &list,
-                project_root.as_deref(),
-                &home,
-                &cwd,
-                std::env::home_dir().as_deref(),
-                width
-            )
-        ),
+        Format::Text => super::print_out(&render_workflows(
+            &list,
+            project_root.as_deref(),
+            &home,
+            &cwd,
+            std::env::home_dir().as_deref(),
+            width,
+        ))?,
     }
     Ok(0)
 }

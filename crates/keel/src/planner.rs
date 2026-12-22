@@ -1,8 +1,8 @@
 use crate::model::{ForeachDef, NodeDef, Resolved, StepDef, resolve_step};
-use crate::run_store::{Event, RunStatus, RunStore};
+use crate::run_store::{Event, RunStatus, RunStore, Stop};
 use crate::template::{
-    Ctx, ForeachCtx, LoopCtx, RunCtx, eval_expr, eval_value, referenced_previous_steps,
-    referenced_steps, render_body, render_strict,
+    Ctx, ForeachCtx, LoopCtx, RunCtx, eval_expr, eval_value, lone_expression,
+    referenced_previous_steps, referenced_steps, render_body, render_strict, render_value,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -277,9 +277,9 @@ pub fn advance(
         .unwrap_or_default()
         .iter()
         .filter_map(|e| match e {
-            Event::StepFinished { cost_usd, .. } | Event::StepQuestion { cost_usd, .. } => {
-                Some(*cost_usd)
-            }
+            Event::StepFinished { cost_usd, .. }
+            | Event::StepQuestion { cost_usd, .. }
+            | Event::StepInterrupted { cost_usd, .. } => Some(*cost_usd),
             _ => None,
         })
         .sum();
@@ -511,6 +511,19 @@ impl<'a> Planner<'a> {
                         .is_some_and(|s| self.is_writer(s));
                     self.states.insert(key, StepState::Asking { writer });
                 }
+                // The step is still to run; what its cut-off execution
+                // spent counts towards its limit.
+                Event::StepInterrupted {
+                    step,
+                    iteration,
+                    cost_usd,
+                    ..
+                } => {
+                    *self
+                        .segment_cost
+                        .entry(key_of(&step, iteration))
+                        .or_default() += cost_usd;
+                }
                 // The person answered: the step is pending again and
                 // relaunches with the answer as its prompt.
                 Event::StepAnswered {
@@ -725,6 +738,11 @@ impl<'a> Planner<'a> {
                             }
                             _ => (None, None),
                         };
+                        // From its StepStarted on, the `attempt-*` files of
+                        // an agent step are this execution's only.
+                        if matches!(job.node, Some(NodeDef::Agent(_))) {
+                            crate::exec_pi::keep_earlier_attempts(&job.step_dir)?;
+                        }
                         let _ = self.store.append(&Event::StepStarted {
                             step: step.id.clone(),
                             iteration: job.iteration,
@@ -866,13 +884,16 @@ impl<'a> Planner<'a> {
                 workdir: workdir.clone(),
                 ..self.run_ctx.clone()
             };
-            let mut inputs = render_with(step, &ctx).map_err(|e| {
-                format!(
-                    "{}:steps.{}.with: {e}",
-                    self.lw.base_dir.join("workflow.yaml").display(),
-                    step.id
-                )
-            })?;
+            let at = format!(
+                "{}:steps.{}.with",
+                self.lw.base_dir.join("workflow.yaml").display(),
+                step.id
+            );
+            let declared = match step.workflow.as_deref() {
+                Some(name) => self.called.workflows.get(name).map(|wf| &wf.def.inputs),
+                None => self.lw.nodes.get(&step.uses).map(|n| n.inputs()),
+            };
+            let mut inputs = render_with(step, declared, &ctx).map_err(|e| format!("{at}: {e}"))?;
             // Inputs the step's `with:` leaves out take the node's declared
             // default.
             if let (Some(node), Value::Object(given)) = (self.lw.nodes.get(&step.uses), &mut inputs)
@@ -880,6 +901,11 @@ impl<'a> Planner<'a> {
                 for (name, field) in node.inputs() {
                     if let Some(default) = &field.default {
                         given.entry(name.clone()).or_insert_with(|| default.clone());
+                    }
+                    if let Some(value) = given.get_mut(name) {
+                        *value = field
+                            .accept(value.take())
+                            .map_err(|e| format!("{at}.{name}: {e}"))?;
                     }
                 }
             }
@@ -1747,12 +1773,13 @@ impl<'a> Planner<'a> {
             // input.
             if awaiting.iter().all(|key| self.human_children.contains(key)) {
                 if let Some((own, exit)) = self.unhandled() {
-                    return self.pause_human(&own, &exit);
+                    return self.pause_human(&own, &exit, self.stop(&own, Some(&exit)));
                 }
-                return self.pause_human(&step, "waiting_human");
+                return self.pause_human(&step, "waiting_human", None);
             }
             self.store.append(&Event::RunPaused {
                 reason: RunStatus::WaitingInput,
+                stop: None,
             })?;
             self.store.snapshot_state()?;
             return Ok(AdvanceOutcome {
@@ -1762,7 +1789,7 @@ impl<'a> Planner<'a> {
         }
 
         if let Some((step, exit)) = self.unhandled() {
-            return self.pause_human(&step, &exit);
+            return self.pause_human(&step, &exit, self.stop(&step, Some(&exit)));
         }
 
         let all_steps = self.lw.def.steps.clone();
@@ -1771,7 +1798,7 @@ impl<'a> Planner<'a> {
             for step in &all_steps {
                 let key = step.id.clone();
                 if matches!(self.states.get(&key), None | Some(StepState::Pending)) {
-                    return self.pause_human(&step.id, "exhausted");
+                    return self.pause_human(&step.id, "exhausted", self.stop(&step.id, None));
                 }
             }
         }
@@ -1825,9 +1852,28 @@ impl<'a> Planner<'a> {
         })
     }
 
-    fn pause_human(&mut self, step: &str, exit: &str) -> Result<AdvanceOutcome> {
+    /// The reason of a pause that `step` causes, ended `exit` or never
+    /// started.
+    fn stop(&self, step: &str, exit: Option<&str>) -> Option<Stop> {
+        Some(Stop {
+            step: step.to_string(),
+            exit: exit.map(str::to_string),
+            cost_limit_usd: self
+                .budget
+                .cost_usd
+                .filter(|_| self.out_of_budget.load(Ordering::SeqCst)),
+        })
+    }
+
+    fn pause_human(
+        &mut self,
+        step: &str,
+        exit: &str,
+        stop: Option<Stop>,
+    ) -> Result<AdvanceOutcome> {
         self.store.append(&Event::RunPaused {
             reason: RunStatus::WaitingHuman,
+            stop,
         })?;
         self.store.snapshot_state()?;
         Ok(AdvanceOutcome {
@@ -1906,19 +1952,25 @@ fn release_slot(slots: &Mutex<u32>) {
     *slots.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
 }
 
-/// Render a step's `with` into the node's input object.
-fn render_with(step: &StepDef, ctx: &Ctx) -> Result<Value> {
+/// Render a step's `with` into the input object of what it runs, whose
+/// inputs are `declared`. An input that is no string, given a lone
+/// `{{ expression }}`, takes the expression's value itself: a list or an
+/// object printed as text is not always JSON to read back.
+fn render_with(
+    step: &StepDef,
+    declared: Option<&crate::model::InputSpec>,
+    ctx: &Ctx,
+) -> Result<Value> {
     let mut inputs = serde_json::Map::new();
     for (k, v) in &step.with {
-        match v {
-            Value::String(tpl) => {
-                let rendered = render_strict(tpl, ctx)?;
-                inputs.insert(k.clone(), Value::String(rendered));
-            }
-            other => {
-                inputs.insert(k.clone(), other.clone());
-            }
-        }
+        let reads_json = declared
+            .and_then(|inputs| inputs.get(k))
+            .is_some_and(|field| field.reads_json());
+        let value = match v.as_str().and_then(lone_expression) {
+            Some(expr) if reads_json => eval_value(expr, ctx)?,
+            _ => render_value(v, ctx)?,
+        };
+        inputs.insert(k.clone(), value);
     }
     Ok(Value::Object(inputs))
 }

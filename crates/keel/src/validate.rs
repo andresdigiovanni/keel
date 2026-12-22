@@ -18,8 +18,9 @@ use crate::model::{
     self, AgentDef, ForeachDef, InputSpec, NodeDef, NodeKind, OutputFormat, SessionPolicy, StepDef,
 };
 use crate::template::{
-    Ctx, ForeachCtx, LoopCtx, RunCtx, eval_expr, eval_value, referenced_previous_steps,
-    referenced_steps, render_body, render_strict, step_ref, strip_sep,
+    Ctx, ForeachCtx, LoopCtx, RunCtx, eval_expr, eval_value, is_template,
+    referenced_previous_steps, referenced_steps, render_body, render_strict, render_value,
+    step_ref, strings_in, strip_sep,
 };
 use serde_json::{Map, Value, json};
 
@@ -32,6 +33,21 @@ const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "
 
 /// Input types a workflow or node may declare.
 const INPUT_TYPES: [&str; 6] = ["object", "string", "integer", "number", "boolean", "array"];
+
+/// The tools a node may list: pi's built-in ones (keel loads no other
+/// extension).
+const TOOLS: [&str; 10] = [
+    "read",
+    "grep",
+    "find",
+    "ls",
+    "edit",
+    "write",
+    "bash",
+    "powershell",
+    "codemode",
+    "tool_search",
+];
 
 /// One finding of static validation, in keel's user-error format.
 #[derive(Debug)]
@@ -193,6 +209,8 @@ impl<'a> Validator<'a> {
         self.check_templates(&lw.def.steps, Enclosing::Top);
         self.check_foreach_refs();
         self.check_unknown_refs();
+        self.check_ref_order();
+        self.check_limits();
         self.check_workdir();
         self.check_exit_literals();
         self.check_models(pi_models);
@@ -252,6 +270,14 @@ impl<'a> Validator<'a> {
                     format!("inputs.{name}"),
                     "input schema must declare a type".to_string(),
                 ),
+            }
+            // An invalid type is already reported above.
+            if f.schema["type"]
+                .as_str()
+                .is_some_and(|t| INPUT_TYPES.contains(&t))
+                && let Some(message) = input_field_issue(f)
+            {
+                self.wf_issue(format!("inputs.{name}"), message);
             }
         }
     }
@@ -596,6 +622,19 @@ impl<'a> Validator<'a> {
     fn check_nodes(&mut self, pi_mcp: Option<&crate::keel_home::PiMcp>) {
         for node in self.lw.nodes.values() {
             let file = node.path().display().to_string();
+            for (name, field) in node.inputs() {
+                if let Some(message) = input_field_issue(field) {
+                    self.issue(file.clone(), format!("inputs.{name}"), message);
+                }
+            }
+            let schema = match node {
+                NodeDef::Agent(a) => Some(&a.output_schema),
+                NodeDef::Script(s) => s.output_schema.as_ref(),
+                NodeDef::Approval(_) => None,
+            };
+            if let Some(message) = schema.and_then(schema_issue) {
+                self.issue(file.clone(), "output_schema".to_string(), message);
+            }
             match node {
                 NodeDef::Script(s) => {
                     match &s.script {
@@ -659,29 +698,33 @@ impl<'a> Validator<'a> {
                         .is_some_and(|tools| tools.iter().any(|t| t == "keel_submit"))
                     {
                         self.issue(
-                            file,
+                            file.clone(),
                             "tools".to_string(),
                             "keel_submit is always included; remove it from tools".to_string(),
                         );
                     }
-                }
-                NodeDef::Approval(a) => {
-                    if a.exits.is_empty() {
-                        self.issue(
-                            file.clone(),
-                            "exits".to_string(),
-                            "exits must not be empty".to_string(),
-                        );
-                    }
-                    let mut seen = BTreeSet::new();
-                    for exit in &a.exits {
-                        if !seen.insert(exit) {
+                    for tool in a.tools.iter().flatten().filter(|t| *t != "keel_submit") {
+                        if !TOOLS.contains(&tool.as_str()) {
+                            let hint = if tool == "keel_ask" {
+                                "set ask: true instead".to_string()
+                            } else if tool.starts_with("mcp__") {
+                                "list MCP tools under mcp: instead".to_string()
+                            } else {
+                                format!("expected {}", TOOLS.join(", "))
+                            };
                             self.issue(
                                 file.clone(),
-                                "exits".to_string(),
-                                format!("duplicate exit '{exit}'"),
+                                "tools".to_string(),
+                                format!("unknown tool '{tool}' ({hint})"),
                             );
                         }
+                    }
+                    self.check_skills(a);
+                    self.check_exits(&file, &a.exits);
+                }
+                NodeDef::Approval(a) => {
+                    self.check_exits(&file, &a.exits);
+                    for exit in &a.exits {
                         if RESERVED_EXITS.contains(&exit.as_str()) {
                             self.issue(
                                 file.clone(),
@@ -693,6 +736,187 @@ impl<'a> Validator<'a> {
                 }
             }
         }
+    }
+
+    /// The exits an agent or a person picks from: at least one, each once.
+    fn check_exits(&mut self, file: &str, exits: &[String]) {
+        if exits.is_empty() {
+            self.issue(
+                file.to_string(),
+                "exits".to_string(),
+                "exits must not be empty".to_string(),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for exit in exits {
+            if !seen.insert(exit) {
+                self.issue(
+                    file.to_string(),
+                    "exits".to_string(),
+                    format!("duplicate exit '{exit}'"),
+                );
+            }
+        }
+    }
+
+    /// An agent's `skills:`: each exists, and a relative one stays inside
+    /// the workflow folder — a run works on a copy of it, from which any
+    /// path outside leads nowhere.
+    fn check_skills(&mut self, a: &AgentDef) {
+        let home = std::env::var_os("HOME");
+        for skill in &a.skills {
+            let relative = !skill.starts_with("~/") && !Path::new(skill).is_absolute();
+            let message = if relative && leaves_workflow(Path::new(skill)) {
+                format!(
+                    "skill '{skill}' is outside the workflow folder; copy it in, or use ~/ or an absolute path"
+                )
+            } else {
+                let path =
+                    crate::exec_pi::resolve_skill(&a.path, skill, home.as_deref().map(Path::new));
+                if path.exists() {
+                    continue;
+                }
+                format!("skill not found: {}", path.display())
+            };
+            self.issue(a.path.display().to_string(), "skills".to_string(), message);
+        }
+    }
+
+    /// Every `limits:`: costs that are amounts, and counts of at least 1.
+    fn check_limits(&mut self) {
+        const COST: &str = "must be 0 or more";
+        const COUNT: &str = "must be at least 1";
+        let bad_cost = |cost: f64| !(cost >= 0.0 && cost.is_finite());
+        let of = |limits: &model::Limits| {
+            [
+                ("timeout_min", limits.timeout_min == 0, COUNT),
+                ("max_attempts", limits.max_attempts == 0, COUNT),
+                ("cost_usd", limits.cost_usd.is_some_and(bad_cost), COST),
+            ]
+            .into_iter()
+            .filter(|(_, bad, _)| *bad)
+            .map(|(field, _, message)| (field, message))
+            .collect::<Vec<_>>()
+        };
+        let lw = self.lw;
+        let run = &lw.def.limits;
+        if bad_cost(run.cost_usd) {
+            self.wf_issue("limits.cost_usd".to_string(), COST.to_string());
+        }
+        if run.concurrency == 0 {
+            self.wf_issue("limits.concurrency".to_string(), COUNT.to_string());
+        }
+        for (field, message) in lw.def.defaults.limits.iter().flat_map(of) {
+            self.wf_issue(format!("defaults.limits.{field}"), message.to_string());
+        }
+        let steps: Vec<&'a StepDef> = self.steps_by_id.values().copied().collect();
+        for s in steps {
+            for (field, message) in s.overrides.limits.iter().flat_map(of) {
+                self.wf_issue(
+                    format!("steps.{}.limits.{field}", s.id),
+                    message.to_string(),
+                );
+            }
+        }
+        for node in lw.nodes.values() {
+            let limits = match node {
+                NodeDef::Agent(a) => a.limits.as_ref(),
+                NodeDef::Script(s) => s.limits.as_ref(),
+                NodeDef::Approval(_) => None,
+            };
+            for (field, message) in limits.into_iter().flat_map(of) {
+                self.issue(
+                    node.path().display().to_string(),
+                    format!("limits.{field}"),
+                    message.to_string(),
+                );
+            }
+        }
+    }
+
+    /// A step may read, in `with:`, `workdir:` and `foreach.items`, only
+    /// steps that have ended when it starts: those its `needs` lead to, its
+    /// own or those of the loop or foreach around it. (A `when` waits for
+    /// what it reads, so what it names counts as well.)
+    fn check_ref_order(&mut self) {
+        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+        for s in self.steps_by_id.values() {
+            for b in s.body().unwrap_or_default() {
+                parent.insert(&b.id, &s.id);
+            }
+        }
+        let mut found = Vec::new();
+        for s in self.steps_by_id.values() {
+            let ended = self.ended_before(s, &parent);
+            let mut seen = BTreeSet::new();
+            for (field, text) in expression_fields(s) {
+                if field.ends_with(".when") || field.ends_with(".loop.until") {
+                    continue;
+                }
+                for r in referenced_steps(text) {
+                    if !self.steps_by_id.contains_key(&r)
+                        || ended.contains(r.as_str())
+                        || !seen.insert(r.clone())
+                    {
+                        continue;
+                    }
+                    let (own, of_ref) = (parent.get(s.id.as_str()), parent.get(r.as_str()));
+                    // Reading into a foreach from outside is reported by
+                    // `check_foreach_refs`.
+                    if of_ref
+                        .is_some_and(|p| own != Some(p) && self.steps_by_id[*p].foreach.is_some())
+                    {
+                        continue;
+                    }
+                    let why = format!("step '{r}' may not have ended when '{}' starts", s.id);
+                    let (needer, need) = match (own, of_ref) {
+                        (a, b) if a == b => (s.id.as_str(), r.as_str()),
+                        (Some(own), of_ref) => (*own, of_ref.copied().unwrap_or(&r)),
+                        (None, of_ref) => (s.id.as_str(), of_ref.copied().unwrap_or(&r)),
+                    };
+                    let message = if needer == need {
+                        format!("{why}: a step cannot read itself or the loop or foreach it is in")
+                    } else {
+                        format!("{why}: add '{need}' to the needs of '{needer}'")
+                    };
+                    found.push((field.clone(), message));
+                }
+            }
+        }
+        for (field, message) in found {
+            self.wf_issue(field, message);
+        }
+    }
+
+    /// The steps that have ended when `step` starts, bodies included.
+    fn ended_before(&self, step: &'a StepDef, parent: &BTreeMap<&str, &str>) -> BTreeSet<&'a str> {
+        let mut ended = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut queue = vec![step];
+        while let Some(at) = queue.pop() {
+            if !visited.insert(at.id.as_str()) {
+                continue;
+            }
+            // What the loop or foreach around it waited for has ended too.
+            if let Some(around) = parent.get(at.id.as_str()) {
+                queue.push(self.steps_by_id[*around]);
+            }
+            let read = at.when.as_deref().map(referenced_steps).unwrap_or_default();
+            for id in at.needs.iter().chain(&read) {
+                if let Some(&before) = self.steps_by_id.get(id) {
+                    ended.insert(before.id.as_str());
+                    ended.extend(
+                        before
+                            .body()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|b| b.id.as_str()),
+                    );
+                    queue.push(before);
+                }
+            }
+        }
+        ended
     }
 
     /// An agent's `mcp:` servers: every listed server must name at least one
@@ -738,13 +962,7 @@ impl<'a> Validator<'a> {
     fn rendered_with(&self, s: &StepDef, ctx: &Ctx) -> BTreeMap<String, Option<Value>> {
         s.with
             .iter()
-            .map(|(k, v)| {
-                let rendered = match v {
-                    Value::String(tpl) => render_strict(tpl, ctx).ok().map(Value::String),
-                    _ => Some(v.clone()),
-                };
-                (k.clone(), rendered)
-            })
+            .map(|(k, v)| (k.clone(), render_value(v, ctx).ok()))
             .collect()
     }
 
@@ -793,9 +1011,7 @@ impl<'a> Validator<'a> {
             });
 
             for (k, v) in &s.with {
-                if let Value::String(tpl) = v
-                    && let Err(e) = render_strict(tpl, &ctx)
-                {
+                if let Err(e) = render_value(v, &ctx) {
                     self.wf_issue(format!("steps.{}.with.{k}", s.id), e.to_string());
                 }
             }
@@ -1373,12 +1589,16 @@ fn dfs_cycle<'a>(
 }
 
 /// The step's templates and expressions with the field each sits in:
-/// string `with:` values, `when`, `workdir`, `loop.until` and `foreach.items`.
+/// the strings in `with:` values, `when`, `workdir`, `loop.until` and `foreach.items`.
 fn expression_fields(s: &StepDef) -> Vec<(String, &str)> {
     let mut texts: Vec<(String, &str)> = s
         .with
         .iter()
-        .filter_map(|(k, v)| v.as_str().map(|t| (format!("steps.{}.with.{k}", s.id), t)))
+        .flat_map(|(k, v)| {
+            strings_in(v)
+                .into_iter()
+                .map(move |t| (format!("steps.{}.with.{k}", s.id), t))
+        })
         .collect();
     if let Some(tpl) = &s.workdir {
         texts.push((format!("steps.{}.workdir", s.id), tpl));
@@ -1395,18 +1615,61 @@ fn expression_fields(s: &StepDef) -> Vec<(String, &str)> {
     texts
 }
 
+/// Why `schema` is no valid JSON Schema.
+fn schema_issue(schema: &Value) -> Option<String> {
+    let e = jsonschema::validator_for(schema).err()?;
+    let at = e.instance_path().to_string();
+    let at = if at.is_empty() {
+        String::new()
+    } else {
+        format!(" at {at}")
+    };
+    Some(format!("invalid JSON Schema{at}: {e}"))
+}
+
+/// What is wrong with an input's declaration: its schema, or a default the
+/// schema rejects.
+fn input_field_issue(field: &model::InputField) -> Option<String> {
+    schema_issue(&field.schema).or_else(|| {
+        let e = field.accept(field.default.clone()?).err()?;
+        Some(format!("the default does not match the schema: {e}"))
+    })
+}
+
+/// Whether a path relative to a node's folder (`nodes/<node>/`, two levels
+/// into the workflow) leaves the workflow folder.
+fn leaves_workflow(path: &Path) -> bool {
+    let mut depth = 2i32;
+    path.components().any(|c| {
+        match c {
+            Component::ParentDir => depth -= 1,
+            Component::Normal(_) => depth += 1,
+            _ => {}
+        }
+        depth < 0
+    })
+}
+
 /// A step's `with:` against `inputs` (a node's or a called workflow's):
 /// every extra key is unknown, every input without a `default` the step
 /// does not pass is missing. `target` is what the messages name —
 /// `node <uses>` or `workflow <name>`.
 fn with_issues(step: &StepDef, inputs: &InputSpec, target: &str) -> Vec<(String, String)> {
     let mut issues = Vec::new();
-    for k in step.with.keys() {
-        if !inputs.contains_key(k) {
-            issues.push((
-                format!("steps.{}.with.{k}", step.id),
-                format!("unknown input '{k}' for {target}"),
-            ));
+    for (k, v) in &step.with {
+        let field = format!("steps.{}.with.{k}", step.id);
+        match inputs.get(k) {
+            None => issues.push((field, format!("unknown input '{k}' for {target}"))),
+            // What a template gives is only known, and checked, when the
+            // step starts; a broken schema is the declaration's issue.
+            Some(input) => {
+                if !strings_in(v).into_iter().any(is_template)
+                    && schema_issue(&input.schema).is_none()
+                    && let Err(e) = input.accept(v.clone())
+                {
+                    issues.push((field, format!("{e} (input '{k}' of {target})")));
+                }
+            }
         }
     }
     for (name, f) in inputs {

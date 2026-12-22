@@ -176,7 +176,7 @@ pub fn fake_pi(dir: &Path, fail_first: bool) -> PathBuf {
     let path = dir.join("pi");
     let script = format!(
         r#"#!/bin/sh
-echo "$*" >> "{log}"
+echo "$* $(cat)" >> "{log}"
 echo '{{"type":"session","version":3,"id":"sess-1"}}'
 if [ "{fail_first}" = "1" ] && [ ! -f "{log2}" ]; then
   touch "{log2}"

@@ -443,7 +443,8 @@ fn unhandled_exit_pauses_for_human() {
     assert!(events.iter().any(|e| matches!(
         e,
         Event::RunPaused {
-            reason: RunStatus::WaitingHuman
+            reason: RunStatus::WaitingHuman,
+            ..
         }
     )));
     runner.assert_never_ran("b");
@@ -798,7 +799,8 @@ fn pending_approval_pauses_run() {
     assert!(events.iter().any(|e| matches!(
         e,
         Event::RunPaused {
-            reason: RunStatus::WaitingInput
+            reason: RunStatus::WaitingInput,
+            ..
         }
     )));
     // the step is NOT finished: no StepFinished for gate.

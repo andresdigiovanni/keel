@@ -241,7 +241,7 @@ fn proc_events_are_emitted_for_the_step() {
     let started: Vec<u32> = events
         .iter()
         .filter_map(|ev| match ev {
-            Event::ProcStarted { step, pid } if step == "go" => Some(*pid),
+            Event::ProcStarted { step, pid, .. } if step == "go" => Some(*pid),
             _ => None,
         })
         .collect();

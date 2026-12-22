@@ -96,7 +96,7 @@ fn fake_pi(result_json: &str, first: Option<FirstCall>, sleep: bool) -> (TempDir
         &script,
         format!(
             r#"#!/bin/sh
-echo "$* [cwd: $(pwd)]" >> {log}
+echo "$* $(cat) [cwd: $(pwd)]" >> {log}
 {sleep_line}
 echo '{{"type":"session","version":3,"id":"sess-1"}}'
 {no_submit}echo '{{"type":"message_update","usage":{{"cost":{{"total":0.01}}}}}}'

@@ -21,6 +21,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create a small workflow to start from, in this project.
+    Init {
+        /// Workflow name: its folder under .keel/workflows.
+        name: String,
+    },
     /// Validate workflows statically (graph, templates, exits, models).
     Validate {
         /// Workflow to check; every local and global workflow when omitted.
@@ -63,7 +68,7 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Decide a step parked on waiting input: exit done, or the one --exit names.
     Approve {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
         /// The approval step to decide; required when more than one waits.
         step: Option<String>,
@@ -82,7 +87,7 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Reject a step parked on waiting input.
     Reject {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
         /// The approval step to decide; required when more than one waits.
         step: Option<String>,
@@ -98,7 +103,7 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Answer a question an agent asked, then continue the run.
     Answer {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
         /// The asking step; required when more than one waits.
         step: Option<String>,
@@ -125,13 +130,13 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Continue an interrupted or paused run.
     Resume {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
         /// Re-run this step and its dependents.
         #[arg(long)]
         from: Option<String>,
         /// Raise the run's cost limit (USD).
-        #[arg(long)]
+        #[arg(long, value_parser = parse_cost)]
         cost_limit: Option<f64>,
         /// Override the pi binary (tests).
         #[arg(long, hide = true)]
@@ -145,7 +150,7 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Kill a run's live processes and mark it aborted.
     Abort {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
     },
     /// List the current folder's runs (every run with --all).
@@ -159,12 +164,41 @@ Example: keel run demo -i ticket=PROJ-123 (one -i per input; quote a value with 
     },
     /// Show one run's path, per-step exits, cost and transcripts.
     RunsShow {
-        /// Run id, as `keel runs` lists it.
+        /// Run id (or its start or end), or `last`: this folder's newest run.
         run: String,
         /// text, or json: one summary object on stdout.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Delete this folder's old runs that ended; only lists them without --yes.
+    RunsClean {
+        /// Only runs that ended over this many days ago (0: every ended run).
+        #[arg(long, value_name = "DAYS", default_value_t = 30)]
+        older_than: u32,
+        /// The runs of every folder.
+        #[arg(long)]
+        all: bool,
+        /// Delete them, with their outputs, artifacts and transcripts.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// The run id `text` names from this folder.
+fn run_id(text: &str) -> Result<String> {
+    keel::run_store::RunStore::resolve(
+        &keel_home::keel_home()?,
+        text,
+        std::env::current_dir().ok().as_deref(),
+    )
+}
+
+/// An amount of dollars: a number, 0 or more.
+fn parse_cost(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(cost) if cost >= 0.0 && cost.is_finite() => Ok(cost),
+        _ => Err("expected an amount in USD, 0 or more".to_string()),
+    }
 }
 
 /// The long options `keel run` declares, as clap defines them.
@@ -186,7 +220,8 @@ fn run_options() -> Vec<commands::run::RunOption> {
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("keel: {err}");
+        // With its causes: the outer message alone rarely says what to fix.
+        eprintln!("keel: {err:#}");
         std::process::exit(1);
     }
 }
@@ -209,7 +244,9 @@ fn run() -> Result<()> {
             e.exit()
         }
     };
+    keel::child::stop_children_on_sigterm();
     let code = match cli.command {
+        Command::Init { name } => commands::init::cmd_init(&name)?,
         Command::Validate { name } => commands::validate::cmd_validate(name)?,
         Command::Graph { name } => commands::graph::cmd_graph(&name)?,
         Command::Workflows { name, format } => {
@@ -236,7 +273,7 @@ fn run() -> Result<()> {
             commands::progress::start(verbose);
             commands::approve::cmd_approve(
                 &keel_home::keel_home()?,
-                &run,
+                &run_id(&run)?,
                 step,
                 message,
                 exit.as_deref().unwrap_or("done"),
@@ -253,7 +290,7 @@ fn run() -> Result<()> {
             commands::progress::start(verbose);
             commands::approve::cmd_approve(
                 &keel_home::keel_home()?,
-                &run,
+                &run_id(&run)?,
                 step,
                 message,
                 "rejected",
@@ -269,7 +306,7 @@ fn run() -> Result<()> {
             format,
         } => {
             commands::progress::start(verbose);
-            commands::resume::cmd_resume(&run, from, cost_limit, pi_bin, format)?
+            commands::resume::cmd_resume(&run_id(&run)?, from, cost_limit, pi_bin, format)?
         }
         Command::Answer {
             run,
@@ -283,7 +320,7 @@ fn run() -> Result<()> {
             commands::progress::start(verbose);
             commands::answer::cmd_answer(
                 &keel_home::keel_home()?,
-                &run,
+                &run_id(&run)?,
                 step,
                 message,
                 option,
@@ -291,9 +328,14 @@ fn run() -> Result<()> {
                 format,
             )?
         }
-        Command::Abort { run } => commands::abort::cmd_abort(&run)?,
+        Command::Abort { run } => commands::abort::cmd_abort(&run_id(&run)?)?,
         Command::Runs { all, format } => commands::runs::cmd_runs(all, format)?,
-        Command::RunsShow { run, format } => commands::runs::cmd_runs_show(&run, format)?,
+        Command::RunsShow { run, format } => commands::runs::cmd_runs_show(&run_id(&run)?, format)?,
+        Command::RunsClean {
+            older_than,
+            all,
+            yes,
+        } => commands::clean::cmd_runs_clean(older_than, all, yes)?,
     };
     std::process::exit(code);
 }

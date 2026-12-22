@@ -579,6 +579,7 @@ fn abort_kills_live_process_and_marks_aborted() {
         .append(&Event::ProcStarted {
             step: "x".into(),
             pid,
+            started: keel::child::process_identity(pid),
         })
         .unwrap();
 
@@ -628,6 +629,7 @@ fn abort_returns_the_number_of_processes_it_killed() {
         .append(&Event::ProcStarted {
             step: "x".into(),
             pid,
+            started: keel::child::process_identity(pid),
         })
         .unwrap();
 
@@ -671,6 +673,7 @@ fn abort_kills_the_processes_a_step_process_started() {
         .append(&Event::ProcStarted {
             step: "x".into(),
             pid: child.id(),
+            started: keel::child::process_identity(child.id()),
         })
         .unwrap();
     // Reaped as soon as it dies, so the abort does not wait on a zombie.

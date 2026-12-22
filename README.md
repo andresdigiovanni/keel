@@ -71,8 +71,12 @@ rm -rf ~/.keel   # only if you also want to delete your global workflows and run
 
 ## Quick start
 
+`keel init <name>` writes a small workflow — a script step and an agent step —
+that you can run at once and edit. The one below does more.
+
 A workflow is a folder. This one runs your tests and, while they fail, lets
-an agent fix the code — at most three rounds. Create it in your project:
+an agent fix the code — at most three rounds. Create these four files in
+your project:
 
 ```
 .keel/workflows/fix-tests/
@@ -83,8 +87,9 @@ an agent fix the code — at most three rounds. Create it in your project:
     fix/NODE.md
 ```
 
+`.keel/workflows/fix-tests/workflow.yaml`:
+
 ```yaml
-# .keel/workflows/fix-tests/workflow.yaml
 description: Run the tests and let an agent fix them until they pass
 defaults:
   model: anthropic/claude-sonnet-5-5    # any model pi --list-models shows
@@ -107,8 +112,9 @@ steps:
           with: { log: "{{ steps.run.output.stdout }}" }
 ```
 
+`.keel/workflows/fix-tests/nodes/run-tests/NODE.md`:
+
 ```markdown
-<!-- .keel/workflows/fix-tests/nodes/run-tests/NODE.md -->
 ---
 type: script
 inputs:
@@ -119,14 +125,16 @@ exit_codes: { 0: done, 1: failing }
 Runs the test command; any failure exits 1.
 ```
 
+`.keel/workflows/fix-tests/nodes/run-tests/run.sh`:
+
 ```sh
 #!/bin/sh
-# .keel/workflows/fix-tests/nodes/run-tests/run.sh
 sh -c "$KEEL_INPUT_COMMAND" 2>&1 || exit 1
 ```
 
+`.keel/workflows/fix-tests/nodes/fix/NODE.md`:
+
 ```markdown
-<!-- .keel/workflows/fix-tests/nodes/fix/NODE.md -->
 ---
 type: agent
 inputs:
@@ -258,7 +266,8 @@ output_schema: { type: object }
 
 Inputs arrive as environment variables (`KEEL_INPUT_<NAME>`), never pasted
 into the shell, along with `KEEL_RUN_ID`, `KEEL_ARTIFACTS` and
-`KEEL_WORKDIR`. An exit code not in `exit_codes` is `failed`.
+`KEEL_WORKDIR`. For a large text (over 128 KiB on Linux), write a file under
+`run.artifacts` and pass its path. An exit code not in `exit_codes` is `failed`.
 
 ### Approval nodes
 
@@ -319,6 +328,7 @@ every key.
 | Command | What it does |
 |---|---|
 | `keel workflows [<name>]` | List the workflows you can run here, or show one's inputs and an example |
+| `keel init <name>` | Create a small workflow to start from, in this project |
 | `keel validate [<name>]` | Check a workflow (or all) before running it |
 | `keel graph <name>` | Show the steps in the order they can run |
 | `keel run <name> [-i key=value]…` | Run a workflow in the foreground; one `-i` per input |
@@ -329,6 +339,10 @@ every key.
 | `keel abort <run>` | Stop a run and its live processes |
 | `keel runs [--all]` | List the runs started from this folder (`--all`: every run) |
 | `keel runs-show <run>` | One run in detail: each step's exit, cost and duration, and what it waits for |
+| `keel runs-clean [--older-than <days>] [--all] [--yes]` | List the runs that ended over 30 days ago; `--yes` deletes them |
+
+`<run>` is a run's id, the start or end of it (`keel resume c506`), or `last`:
+the newest run started from this folder.
 
 **Inputs** go only as `-i key=value`. A required input you leave out is
 asked for on a terminal.

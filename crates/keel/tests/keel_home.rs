@@ -93,11 +93,10 @@ fn pi_check_rejects_older_version_with_exact_message() {
 }
 
 #[test]
-fn pi_check_rejects_missing_binary_with_std_error() {
+fn pi_check_says_what_binary_did_not_run_and_why() {
     let tmp = tempdir_with();
-    let err = pi_check(Some(&tmp.as_ref().join("no-such-pi")))
-        .unwrap_err()
-        .to_string();
-    assert!(!err.is_empty());
+    let err = pi_check(Some(&tmp.as_ref().join("no-such-pi"))).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(err.contains("no-such-pi: "), "unexpected message: {err}");
     assert!(err.contains("os error"), "unexpected message: {err}");
 }

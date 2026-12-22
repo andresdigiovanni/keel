@@ -4,7 +4,7 @@ CARGO ?= cargo
 TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 
 .DEFAULT_GOAL := help
-.PHONY: help build build-release install run test test-e2e fmt lint shellcheck check package ci clean
+.PHONY: help build build-release install run test test-examples test-e2e fmt lint shellcheck check package ci clean
 
 ##@ Help
 
@@ -31,6 +31,21 @@ run: ## Run the debug binary; pass arguments with ARGS="workflows"
 
 test: ## The test suite (stub pi binaries, no credentials)
 	$(CARGO) test --locked
+
+# LC_ALL=C: some tests match git's English messages. One workflow per target,
+# so that `make -j test-examples` runs them at once.
+EXAMPLES := implement review pbt mutation
+PYTEST := LC_ALL=C uv run --no-project --python 3.12 --with pytest --with pyyaml python -m pytest -q
+
+.PHONY: test-examples-shared $(EXAMPLES:%=test-example-%)
+
+test-examples: test-examples-shared $(EXAMPLES:%=test-example-%) ## The example workflows' Python tests (needs uv)
+
+test-examples-shared:
+	cd examples/workflows && $(PYTEST) test_examples.py
+
+$(EXAMPLES:%=test-example-%): test-example-%:
+	cd examples/workflows/$* && $(PYTEST) tests
 
 test-e2e: ## The acceptance tests against the real pi (needs credentials, spends a few cents)
 	KEEL_E2E=1 $(CARGO) test --locked --test acceptance_pi -- --ignored

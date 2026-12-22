@@ -272,6 +272,7 @@ fn run_paused_then_run_finished_last_event_wins_for_status() {
     store
         .append(&Event::RunPaused {
             reason: RunStatus::WaitingHuman,
+            stop: None,
         })
         .unwrap();
     store.snapshot_state().unwrap();
@@ -335,6 +336,9 @@ fn list_orders_runs_by_started_at_desc_and_skips_runs_without_state() {
     // A run interrupted mid-create: history entry without state.json.
     std::fs::create_dir_all(home.as_ref().join("history").join("interrupted")).unwrap();
 
+    // A keel advances run-live; without one it would show as interrupted.
+    let live = RunStore::open(home.as_ref(), "run-live").unwrap();
+    let _advancing = live.try_lock().unwrap();
     let metas = RunStore::list(home.as_ref()).unwrap();
     assert_eq!(metas.len(), 2, "interrupted run is skipped");
     assert_eq!(metas[0].id, "run-live");
@@ -423,18 +427,49 @@ fn create_rejects_an_existing_run_id() {
 }
 
 #[test]
+fn of_runs_created_at_once_with_one_id_only_one_is() {
+    let home = TempDir::new();
+    let wf = minimal_workflow();
+    for round in 0..20 {
+        let id = format!("run-{round}");
+        let start = std::sync::Barrier::new(4);
+        let errors: Vec<String> = std::thread::scope(|s| {
+            let create = || {
+                start.wait();
+                RunStore::create(
+                    home.as_ref(),
+                    &id,
+                    "minimal",
+                    wf.as_ref(),
+                    wf.as_ref(),
+                    &minimal_inputs(),
+                )
+            };
+            let all: Vec<_> = (0..4).map(|_| s.spawn(create)).collect();
+            all.into_iter()
+                .filter_map(|t| t.join().unwrap().err())
+                .map(|e| format!("{e:#}"))
+                .collect()
+        });
+        assert_eq!(errors, vec![format!("run '{id}' already exists"); 3]);
+    }
+}
+
+#[test]
 fn state_pid_is_the_last_proc_started_without_proc_exited() {
     let (_home, store) = new_store("run-10");
     store
         .append(&Event::ProcStarted {
             step: "go".into(),
             pid: 123,
+            started: None,
         })
         .unwrap();
     store
         .append(&Event::ProcStarted {
             step: "go".into(),
             pid: 456,
+            started: None,
         })
         .unwrap();
     store
@@ -640,6 +675,7 @@ fn run_paused_after_run_finished_clears_the_run_finished_at() {
     store
         .append(&Event::RunPaused {
             reason: RunStatus::WaitingHuman,
+            stop: None,
         })
         .unwrap();
     store.snapshot_state().unwrap();
@@ -1093,6 +1129,7 @@ fn open_children_status_reads_each_open_childs_status() {
     child
         .append(&Event::RunPaused {
             reason: RunStatus::WaitingInput,
+            stop: None,
         })
         .unwrap();
     child.snapshot_state().unwrap();

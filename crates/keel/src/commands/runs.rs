@@ -3,6 +3,7 @@ use super::render::{
     Cell, Glyphs, Options, Row, Tone, glyphs, paint, print_rows, stdout_options, step_glyph,
     tree_rows,
 };
+use super::stop::{last_stop, limit_option, reason, resume_command};
 use super::summary::{print_json, run_summary, runs_list};
 use crate::keel_home::keel_home;
 use crate::loader::LoadedWorkflow;
@@ -29,15 +30,12 @@ pub fn cmd_runs(all: bool, format: Format) -> Result<i32> {
         print_json(&runs_list(&home, folder)?)?;
         return Ok(0);
     }
-    print!(
-        "{}",
-        render_runs(
-            &RunStore::list_in(&home, folder)?,
-            all,
-            cwd.as_deref().unwrap_or(Path::new(".")),
-            stdout_options()
-        )
-    );
+    super::print_out(&render_runs(
+        &RunStore::list_in(&home, folder)?,
+        all,
+        cwd.as_deref().unwrap_or(Path::new(".")),
+        stdout_options(),
+    ))?;
     Ok(0)
 }
 
@@ -114,6 +112,9 @@ pub fn render_runs(runs: &[RunMeta], all: bool, cwd: &Path, opts: Options) -> St
         if n == 1 { "" } else { "s" },
         fmt_cost(total)
     );
+    if runs.iter().any(|m| m.status == RunStatus::Interrupted) {
+        out.push_str("continue an interrupted run with keel resume <run>\n");
+    }
     out
 }
 
@@ -122,6 +123,7 @@ pub fn render_runs(runs: &[RunMeta], all: bool, cwd: &Path, opts: Options) -> St
 fn status_text(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Running => "running",
+        RunStatus::Interrupted => "interrupted",
         RunStatus::WaitingInput => "waiting_input",
         RunStatus::WaitingHuman => "waiting_human",
         RunStatus::Succeeded => "succeeded",
@@ -135,7 +137,7 @@ fn status_tone(status: RunStatus) -> Tone {
     match status {
         RunStatus::Succeeded => Tone::Green,
         RunStatus::Aborted => Tone::Red,
-        RunStatus::WaitingInput | RunStatus::WaitingHuman => Tone::Yellow,
+        RunStatus::WaitingInput | RunStatus::WaitingHuman | RunStatus::Interrupted => Tone::Yellow,
         RunStatus::Running => Tone::Cyan,
     }
 }
@@ -193,7 +195,7 @@ pub fn cmd_runs_show(run_id: &str, format: Format) -> Result<i32> {
         print_json(&run_summary(&store, &lw)?)?;
         return Ok(0);
     }
-    print!("{}", render_run(&store, &lw, stdout_options())?);
+    super::print_out(&render_run(&store, &lw, stdout_options())?)?;
     Ok(0)
 }
 
@@ -215,6 +217,7 @@ pub fn render_run(store: &RunStore, lw: &LoadedWorkflow, opts: Options) -> Resul
     let id = state["id"].as_str().unwrap_or_default().to_string();
     let status: RunStatus =
         serde_json::from_value(state["status"].clone()).unwrap_or(RunStatus::Running);
+    let status = store.shown_status(status);
 
     let mut out = String::new();
     out.push_str(&id);
@@ -304,7 +307,12 @@ pub fn render_run(store: &RunStore, lw: &LoadedWorkflow, opts: Options) -> Resul
             // The children the run waits on, then its own failed steps;
             // with neither, it stopped without a failed execution and
             // gets the plain `resume`.
-            let mut block = input_block(store, lw, &id)?;
+            let stop = last_stop(timed.iter().map(|(_, ev)| ev));
+            let mut block = String::new();
+            if let Some(stop) = &stop {
+                let _ = writeln!(block, "  stopped: {}", reason(stop));
+            }
+            block.push_str(&input_block(store, lw, &id)?);
             block.push_str(&stop_block(
                 &events,
                 &order,
@@ -312,14 +320,27 @@ pub fn render_run(store: &RunStore, lw: &LoadedWorkflow, opts: Options) -> Resul
                 &store.root,
                 status,
                 &id,
+                limit_option(stop.as_ref()),
             ));
+            // The stop's own command, unless a failed step's says the same.
+            if let Some(stop) = &stop {
+                let command = format!("    {}", resume_command(stop, lw, &id));
+                if !block.lines().any(|l| l == command) {
+                    let _ = writeln!(block, "{command}");
+                }
+            }
             if block.is_empty() {
                 let _ = writeln!(block, "  waiting for a human");
                 let _ = writeln!(block, "    keel resume {id}");
             }
             block
         }
-        RunStatus::Aborted => stop_block(&events, &order, &lw.def.steps, &store.root, status, &id),
+        RunStatus::Aborted => {
+            stop_block(&events, &order, &lw.def.steps, &store.root, status, &id, "")
+        }
+        RunStatus::Interrupted => format!(
+            "  interrupted: keel stopped while it advanced this run\n    keel resume {id}\n"
+        ),
         RunStatus::Running | RunStatus::Succeeded => String::new(),
     };
     if !block.is_empty() {
@@ -559,7 +580,8 @@ fn input_block(store: &RunStore, lw: &LoadedWorkflow, id: &str) -> Result<String
 /// one is listed, as `<step> <exit>` alone, only when none of its body
 /// executions is. An aborted run names `keel abort` first. Only a run
 /// waiting on a human is told how to resume: once per top-level step
-/// involved, from that step (resume takes top-level ids only). Empty
+/// involved, from that step (resume takes top-level ids only), with
+/// `limit_option` after it. Empty
 /// when no execution failed.
 fn stop_block(
     events: &Events,
@@ -568,6 +590,7 @@ fn stop_block(
     root: &Path,
     status: RunStatus,
     id: &str,
+    limit_option: &str,
 ) -> String {
     let mut out = String::new();
     if status == RunStatus::Aborted {
@@ -624,7 +647,7 @@ fn stop_block(
         }
         out.push_str(&lines);
         if status == RunStatus::WaitingHuman {
-            let _ = writeln!(out, "    keel resume {id} --from {}", top.id);
+            let _ = writeln!(out, "    keel resume {id} --from {}{limit_option}", top.id);
         }
     }
     out

@@ -28,7 +28,7 @@ pub fn cmd_graph(name: &str) -> Result<i32> {
     let project_root = find_project_keel(&std::env::current_dir()?);
     let lw = load_workflow(name, project_root.as_deref(), &home)?;
     let options = stdout_options();
-    print!("{}", render_graph(&lw, options)?);
+    super::print_out(&render_graph(&lw, options)?)?;
     Ok(0)
 }
 

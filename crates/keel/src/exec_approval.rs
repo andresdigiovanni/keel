@@ -166,6 +166,7 @@ fn park(run: &RunStore, step: &str, message: &str) -> Result<ApprovalOutcome> {
     })?;
     run.append(&Event::RunPaused {
         reason: RunStatus::WaitingInput,
+        stop: None,
     })?;
     run.snapshot_state()?;
     Ok(ApprovalOutcome {

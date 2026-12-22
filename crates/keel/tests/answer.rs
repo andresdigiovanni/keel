@@ -26,7 +26,7 @@ fn asking_pi(dir: &Path, options: &str, asks_on: &str) -> PathBuf {
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\ncase \"$1\" in --version) echo 1.7.0; exit 0;; esac\nprintf '%s\\n' \"$(echo \"$*\" | tr '\\n' ' ')\" >> \"{log}\"\nn=$(($(cat \"{count}\" 2>/dev/null || echo 0) + 1)); echo \"$n\" > \"{count}\"\ncase \"$n\" in {asks_on}) printf '%s' '{{\"question\":\"Which db?\"{options}}}' > \"$KEEL_QUESTION\"; exit 0;; esac\nprintf '%s' '{{\"exit\":\"done\",\"output\":{{}}}}' > \"$KEEL_RESULT\"\n",
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1.7.0; exit 0;; esac\nprintf '%s\\n' \"$(echo \"$* $(cat)\" | tr '\\n' ' ')\" >> \"{log}\"\nn=$(($(cat \"{count}\" 2>/dev/null || echo 0) + 1)); echo \"$n\" > \"{count}\"\ncase \"$n\" in {asks_on}) printf '%s' '{{\"question\":\"Which db?\"{options}}}' > \"$KEEL_QUESTION\"; exit 0;; esac\nprintf '%s' '{{\"exit\":\"done\",\"output\":{{}}}}' > \"$KEEL_RESULT\"\n",
             log = dir.join("pi.log").display(),
             count = dir.join("calls").display(),
         ),
@@ -524,11 +524,7 @@ fn the_text_output_says_how_to_approve_and_how_to_answer() {
     let (stderr, run_id) = approval_and_question().run();
     let approve_at = stderr
         .lines()
-        .position(|l| {
-            *l == format!(
-                "  continue    keel approve {run_id} [step] [--exit <exit>] | keel reject {run_id} [step]"
-            )
-        })
+        .position(|l| *l == format!("  continue    keel approve {run_id}"))
         .unwrap();
     let answer_at = stderr
         .lines()

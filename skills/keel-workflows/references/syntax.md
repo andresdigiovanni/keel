@@ -38,7 +38,7 @@ defaults:                                # optional; for steps that leave these 
   ask: true                              # agents may ask the person (keel_ask); a node's own `ask` wins
   limits: { timeout_min: 30, max_attempts: 2, cost_usd: 5 }
 limits:                                  # optional; for the whole run
-  cost_usd: 30                           # default 30; crossing it kills running nodes (exhausted) and parks the run
+  cost_usd: 30                           # default 30; crossing it launches nothing more: what is running ends, then the run parks
   concurrency: 4                         # default 4; steps running at once
 workdir: "{{ steps.workspace.output.dir }}"   # optional; see below
 result: settle                           # optional; the step a `workflow:` caller takes its exit
@@ -61,6 +61,7 @@ A step has exactly one of `uses`, `loop`, `foreach` or `workflow`.
   with:                          # inputs of the node; keys must be node inputs
     spec_path: "{{ steps.spec.output.path }}"
     retries: 3                   # non-string literals keep their type
+    paths: ["{{ steps.spec.output.path }}"]   # strings inside lists and objects are templates too
   session: continue              # optional; agent steps directly inside a loop only
   model: anthropic/claude-opus-4-5   # optional override; agent steps only
   thinking: high                 # optional override; agent steps only
@@ -179,6 +180,8 @@ inputs:
 - A workflow input's `description` (a JSON Schema keyword) is what `keel workflows <name>` shows beside it: write there what a comment above the input would say.
 - Workflow inputs must declare `type`: `string`, `integer`, `number`, `boolean`, `object` or `array`. `-i` values arrive as strings, so prefer `string` for anything passed on the command line.
 - Every node input without a `default` must appear in the step's `with:`; every `with:` key must be a node input.
+- A `with:` value must satisfy the input's schema: `keel validate` checks literals, and what a template gives is checked when the step starts (exit `failed`, `output.error` naming `steps.<id>.with.<input>`). Text for an input that is not `string` is read as JSON; a lone `"{{ expression }}"` passes the value itself.
+- `with:`, `workdir:` and `foreach.items` may read only steps that have ended by then: those the step's `needs` lead to, directly or not, or those of the loop or foreach around it.
 - A node body sees the node's own inputs only: the `with:` values plus the defaults of the missing ones.
 
 ## Agent node
@@ -232,6 +235,7 @@ Free documentation; keel ignores the body.
 
 - Runs with its shebang, or with `sh` without one, in the step's working directory.
 - Environment: `KEEL_INPUT_<NAME>` per input (name uppercased, every non-alphanumeric character turned into `_`; non-string values as JSON; two inputs that map to the same variable are a validation error), plus `KEEL_RUN_ID`, `KEEL_ARTIFACTS`, `KEEL_WORKDIR`.
+- An input too big for an environment variable (over 128 KiB on Linux) fails the step, with `output.error` naming it: write the text to a file under `run.artifacts` and pass its path. An agent's prompt has no such limit.
 - `script` takes no templates and no path outside the node folder.
 
 ## Approval node
@@ -300,6 +304,13 @@ Common `keel validate` issues and their fix:
 | `result must name a step with uses or workflow; '<id>' is a loop or foreach` | Point `result` at a `uses` or `workflow` step |
 | `cycle in needs: …` / `needs references unknown step '<s>'` | `needs` only names steps of the same scope, without cycles |
 | `missing input '<i>' for node <n>` / `unknown input '<i>' for node <n>` | Align `with:` with the node's `inputs` |
+| `step '<a>' may not have ended when '<b>' starts: add '<a>' to the needs of '<b>'` | Add it: without the dependency both may run at once |
+| `invalid JSON Schema …` / `the default does not match the schema: …` | Fix the `output_schema` or the input's declaration |
+| `… (input '<i>' of node <n>)` | The literal in `with:` does not match the input's schema |
+| `unknown tool '<t>' (…)` | Use pi's built-in tool names; MCP tools go under `mcp:`, questions under `ask: true` |
+| `skill not found: …` / `skill '<s>' is outside the workflow folder; …` | Fix `skills:`: a run works on a copy of the workflow folder |
+| `exits must not be empty` / `duplicate exit '<e>'` | Declare at least one exit, each once |
+| `must be at least 1` / `must be 0 or more` | Fix the value under `limits:` |
 | `… undefined value …` / `unknown filter` / `unknown test` | The template reads a field no schema declares, or uses a filter or test (none exist) |
 | `step '<b>' runs inside foreach '<f>': read it through steps.<f>.output` | Read body steps through the foreach's output |
 | `agents that may ask (ask: true) cannot run inside a foreach` | Take `ask: true` off the node, or move the step out of the foreach |

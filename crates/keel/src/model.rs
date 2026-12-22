@@ -161,6 +161,33 @@ pub struct InputField {
     pub default: Option<serde_json::Value>,
 }
 
+impl InputField {
+    /// Whether the input declares one type other than `string`: text given
+    /// for it is read as JSON.
+    pub fn reads_json(&self) -> bool {
+        self.schema
+            .get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| t != "string")
+    }
+
+    /// `value` as a node gets it: text for an input that is no string is
+    /// read as JSON, and the result must satisfy the schema.
+    pub fn accept(&self, value: serde_json::Value) -> Result<serde_json::Value, String> {
+        let value = match value {
+            serde_json::Value::String(s) if self.reads_json() => {
+                serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s))
+            }
+            other => other,
+        };
+        let validator = jsonschema::validator_for(&self.schema).map_err(|e| e.to_string())?;
+        match validator.validate(&value) {
+            Ok(()) => Ok(value),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowDef {

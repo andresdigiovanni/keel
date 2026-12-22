@@ -500,7 +500,12 @@ fn runs_show_a_failed_step_shows_its_error_tail_and_the_resume_command() {
     let frozen = load_workflow_dir(&store.root.join("workflow"), Some(&r.run_id)).unwrap();
     let out = render_run(&store, &frozen, PLAIN).unwrap();
     let block = out.rsplit("\n\n").next().unwrap();
-    assert!(block.starts_with("  a failed: steps/a/attempt-"), "{out}");
+    assert!(
+        block.starts_with(
+            "  stopped: 'a' ended 'failed' and no later step handles it\n  a failed: steps/a/attempt-"
+        ),
+        "{out}"
+    );
     assert!(block.contains("\n    one\n    two\n"), "{out}");
     assert!(
         block.ends_with(&format!("    keel resume {} --from a\n", r.run_id)),
@@ -533,6 +538,7 @@ fn runs_show_prints_cost_and_tokens_of_an_agent_step() {
         .unwrap();
     store.snapshot_state().unwrap();
     let lw = load_workflow_dir(&store.root.join("workflow"), Some("run-tok")).unwrap();
+    let _advancing = store.try_lock().unwrap();
     let out = render_run(&store, &lw, PLAIN).unwrap();
     assert_eq!(step_rows(&out)[0], "1 * go done $0.02 12.4k tok", "{out}");
     assert_eq!(step_rows(&out)[1], "2 ! wrap -", "{out}");
@@ -609,7 +615,7 @@ fn runs_show_shows_a_failed_foreach_items_error_tail() {
     assert_eq!(
         out.rsplit("\n\n").next().unwrap(),
         format!(
-            "  work failed: steps/work.1/attempt-1.err\n    boom-a\n    keel resume {} --from fan\n",
+            "  stopped: 'fan' ended 'failed' and no later step handles it\n  work failed: steps/work.1/attempt-1.err\n    boom-a\n    keel resume {} --from fan\n",
             r.run_id
         ),
         "{out}"
@@ -663,7 +669,7 @@ fn runs_show_waiting_human_without_a_failed_step_says_how_to_resume() {
     let out = render_run(&store, &frozen, PLAIN).unwrap();
     assert!(
         out.ends_with(&format!(
-            "\n  waiting for a human\n    keel resume {}\n",
+            "\n  stopped: 'a' ended 'other' and no later step handles it\n    keel resume {} --from a\n",
             r.run_id
         )),
         "{out}"

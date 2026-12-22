@@ -17,6 +17,9 @@ pub fn keel_home() -> Result<PathBuf> {
             PathBuf::from(user_home).join(".keel")
         }
     };
+    // Steps run in other directories, where a relative path leads elsewhere.
+    let home = std::path::absolute(&home)
+        .with_context(|| format!("failed to resolve keel home {}", home.display()))?;
     std::fs::create_dir_all(&home)
         .with_context(|| format!("failed to create keel home at {}", home.display()))?;
     Ok(home)
@@ -49,8 +52,13 @@ pub fn ensure_extension(home: &Path) -> Result<PathBuf> {
 /// the version is below 1.7.0. Returns the parsed version string.
 pub fn pi_check(pi_bin: Option<&Path>) -> Result<String> {
     let bin = pi_bin.unwrap_or(Path::new("pi"));
-    // No context wrapping: a missing binary surfaces std's own error message.
-    let output = std::process::Command::new(bin).arg("--version").output()?;
+    let output = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .with_context(|| match pi_bin {
+            None => "this workflow has agent steps, which run on pi (>= 1.7.0), and pi did not start: install it, or put it on PATH".to_string(),
+            Some(bin) => format!("failed to run {}", bin.display()),
+        })?;
     let v = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let parsed =
         parse_version(&v).with_context(|| format!("could not parse pi version from {v:?}"))?;

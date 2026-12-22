@@ -43,7 +43,7 @@ pub struct PiOutcome {
     /// Sum of `usage.cost.total` over the assistant `message_end` events of
     /// every attempt.
     pub cost_usd: f64,
-    /// The last accumulated usage seen (for `StepFinished`).
+    /// The usage of every attempt, summed (for `StepFinished`).
     pub usage: Value,
     /// Attempts launched (>= 1).
     pub attempts: u32,
@@ -104,6 +104,7 @@ pub fn run_agent(
     let mut prompt = prompt;
     let mut cost_usd = 0.0f64;
     let mut usage = Value::Null;
+    let mut used = serde_json::Map::new();
 
     for attempt in 1..=max_attempts {
         // An aborted run starts no attempt: the planner records nothing
@@ -179,16 +180,24 @@ pub fn run_agent(
         if resolved.ask {
             command.env("KEEL_QUESTION", &question_path);
         }
-        // `--` ends pi's option parsing: a prompt starting with `-` is a
-        // message, not an option.
-        command.arg("--").arg(prompt);
+        // The prompt goes in on stdin, which pi reads as its message: an
+        // argument is limited to 128 KiB on Linux (a test log easily passes
+        // it), and pi takes one starting with `-` or `@` for an option or a
+        // file.
+        let prompt_path = dir.join("prompt.md");
+        std::fs::write(&prompt_path, &prompt)
+            .with_context(|| format!("failed to write {}", prompt_path.display()))?;
+        let stdin = std::fs::File::open(&prompt_path)
+            .with_context(|| format!("failed to open {}", prompt_path.display()))?;
+        command.stdin(Stdio::from(stdin));
 
         let status = run_child(run, step, "pi", &mut command, timeout)?;
 
         let (attempt_cost, attempt_usage) = parse_attempt(&jsonl_path)?;
         cost_usd += attempt_cost;
         if !attempt_usage.is_null() {
-            usage = attempt_usage;
+            accumulate_usage(&mut used, &attempt_usage);
+            usage = merged_usage(&used, attempt_usage);
         }
 
         let Some(status) = status else {
@@ -308,6 +317,37 @@ pub fn run_agent(
     })
 }
 
+/// Set aside the transcripts an earlier execution of the step left in `dir`
+/// (an interrupted one, the segment before a question, one `resume --from`
+/// replaced): `attempt-<k>.*` becomes `earlier-<n>-attempt-<k>.*`, `n`
+/// counting the executions from 1. The next one starts at attempt 1 again and
+/// would overwrite them.
+pub(crate) fn keep_earlier_attempts(dir: &Path) -> Result<()> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .with_context(|| format!("failed to read {}", dir.display()))?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let n = names
+        .iter()
+        .filter_map(|name| {
+            name.strip_prefix("earlier-")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0u32)
+        + 1;
+    for name in names.iter().filter(|name| name.starts_with("attempt-")) {
+        let from = dir.join(name);
+        std::fs::rename(&from, dir.join(format!("earlier-{n}-{name}")))
+            .with_context(|| format!("failed to rename {}", from.display()))?;
+    }
+    Ok(())
+}
+
 /// The `--tools` argument: `keel_submit` first, then `keel_ask` when the
 /// node may ask, then the node's allowed tools ([`allowed_tools`]), then
 /// `mcp__<normalized server>__*` per declared MCP server.
@@ -379,7 +419,7 @@ pub fn resolve_skill(node_file: &Path, entry: &str, home: Option<&Path>) -> Path
 /// `usage.cost.total`), and the last usage seen. pi reports per-response
 /// usage on each event, so the attempt's usage totals are computed here by
 /// summing across the stream.
-fn parse_attempt(path: &Path) -> Result<(f64, Value)> {
+pub(crate) fn parse_attempt(path: &Path) -> Result<(f64, Value)> {
     let bytes =
         std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);

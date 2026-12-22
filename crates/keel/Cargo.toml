@@ -19,6 +19,7 @@ minijinja = { version = "2", features = ["loader"] }
 serde_yaml = "0.9"
 jsonschema = "0.65.0"
 terminal_size = "0.4"
+signal-hook = "0.4.6"
 
 [dev-dependencies]
 proptest = "1.12.0"
