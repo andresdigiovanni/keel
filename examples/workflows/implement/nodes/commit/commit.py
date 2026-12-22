@@ -5,8 +5,8 @@
 """The `commit` node: the worktree's change as planned commits.
 
 Stages the worktree's change — the paths `git status --porcelain -z`
-reports, untracked included except build output (`is_build_output`),
-quoted paths unquoted — and commits it one
+reports, untracked included except build output (`is_build_output`) and the files
+the run's own commands wrote (`generated.json`), quoted paths unquoted — and commits it one
 task at a time with a pathspec (`git commit -m … -- <paths>`), so a path
 another task pre-staged never rides along: each task commits exactly its
 own files, and every changed path no task names joins the LAST task's
@@ -166,6 +166,18 @@ FAILED = 10
 BODY_WIDTH = 100
 
 
+# the untracked files the run's own commands wrote, listed by `workspace`
+# and `verify`
+GENERATED = "generated.json"
+
+
+def _generated(spec: dict) -> set[str]:
+    """The paths `generated.json` lists, but for those a task plans."""
+    path = artifacts() / GENERATED
+    planned = {file.get("path") for task in spec.get("tasks", []) for file in task.get("files", [])}
+    return set(read_json(path)["paths"]) - planned if path.is_file() else set()
+
+
 def _status(root: Path) -> list[tuple[str, str]]:
     """The changed paths as `(status, path)`: `git status --porcelain -z`
     (NUL-separated, quotes never wrap a path), staged and unstaged
@@ -294,8 +306,8 @@ def _failure(reason: str, output: str, subjects: list[str], hook: bool) -> dict:
 def run(root: Path, spec: dict, facts: dict | None = None, verified: str = "") -> dict:
     """The worktree's change as planned commits.
 
-    Returns `{ok, committed, subjects, subject}` — `subject` the last
-    commit's, the brief's single-commit headline. A staging or commit
+    Returns `{ok, committed, subjects, subject, left_out}` — `subject` the
+    last commit's, `left_out` the generated files not committed. A staging or commit
     failure returns `{ok: false, reason: git_add_failed, error}` when
     `git add` failed, `hook_failed` with its output when a hook — or the
     repository's `commit-msg` hooks, run before any commit — refused; a change with nothing to commit is `{ok: false, reason:
@@ -303,7 +315,10 @@ def run(root: Path, spec: dict, facts: dict | None = None, verified: str = "") -
     verification line; the facts' `ref` is the `Refs:` trailer.
     """
     facts = facts or {}
-    status = _status(root)
+    generated = _generated(spec)
+    entries = _status(root)
+    left_out = [path for code, path in entries if code == "??" and path in generated]
+    status = [entry for entry in entries if entry[1] not in left_out]
     if not status:
         return {
             "ok": False,
@@ -330,6 +345,7 @@ def run(root: Path, spec: dict, facts: dict | None = None, verified: str = "") -
         "committed": len(subjects),
         "subjects": subjects,
         "subject": subjects[-1],
+        "left_out": left_out,
     }
 
 

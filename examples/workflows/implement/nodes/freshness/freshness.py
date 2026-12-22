@@ -133,7 +133,7 @@ def _suite_on(root: Path, tree: str, target: str, facts: dict) -> dict:
     merge = git_output(
         "freshness", root, "commit-tree", tree, "-p", "HEAD", "-p", target, "-m", "freshness"
     )
-    scratch = Path(tempfile.mkdtemp(prefix="keelflow-fresh-"))
+    scratch = Path(tempfile.mkdtemp(prefix="keel-fresh-"))
     detached = scratch / "merge"
     added = git_run(root, "worktree", "add", "--detach", str(detached), merge)
     if added.returncode != 0:

@@ -10,9 +10,10 @@ a worktree on the branch reuses it. An existing local branch is fast-forwarded
 to the start point when it is strictly behind, reused as is when it holds
 unpushed commits, and a divergence exits 2. The setup command and then the
 test command run in the worktree through the shell; `baseline.json` records
-the command, its exit code, the red test ids and an output tail. A git
-failure exits 2; a failing setup or test command is recorded, not a failed
-step.
+the command, its exit code, the red test ids and an output tail, and
+`generated.json` the untracked files the two commands left. A git failure
+exits 2, and so does a failing setup command: nothing built on it could be
+checked. A failing test command is recorded, not a failed step.
 """
 
 from __future__ import annotations
@@ -256,8 +257,38 @@ def _add_worktree(root: Path, target: Path, branch: str, start: str) -> None:
         _fail(f"git {' '.join(args)} failed: {done.stderr.strip()}")
 
 
+# the untracked files the run's own commands wrote (a coverage database, a
+# report): `workspace` starts the list, `verify` adds to it, and neither
+# `verify` nor `commit` takes one for the change
+GENERATED = "generated.json"
+
+
+LOCKFILES = frozenset({"uv.lock", "poetry.lock", "Pipfile.lock"})
+
+
+def _untracked(worktree: Path) -> set[str]:
+    listing = git_output(COMMAND, worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    return {path for path in listing.split("\0") if path}
+
+
 def _baseline(facts: dict, worktree: Path) -> None:
-    """Run setup then the suite in `worktree`; write `baseline.json`."""
+    """The baseline, and in `generated.json` the untracked files its
+    commands wrote: not those already there, which are work in progress of a
+    reused worktree, nor a lockfile, which a dependency may ask for."""
+    path = artifacts() / GENERATED
+    known = set(read_json(path)["paths"]) if path.is_file() else set()
+    before = _untracked(worktree)
+    try:
+        _run_baseline(facts, worktree)
+    finally:
+        # a failed setup's leftovers too: the resumed step finds them there
+        written = {name for name in _untracked(worktree) - before if name.split("/")[-1] not in LOCKFILES}
+        write_json(path, {"paths": sorted(known | written)})
+
+
+def _run_baseline(facts: dict, worktree: Path) -> None:
+    """Run setup then the suite in `worktree`; write `baseline.json`. A
+    failing setup exits 2 once recorded."""
     out = artifacts()
     setup = facts.get("setup_cmd", "")
     if setup:
@@ -272,7 +303,10 @@ def _baseline(facts: dict, worktree: Path) -> None:
                     "summary": tail(done.stdout or done.stderr, TAIL_LINES),
                 },
             )
-            return
+            _fail(
+                f"the setup command failed (exit {done.returncode}): {setup}\n"
+                f"{tail(done.stderr or done.stdout, TAIL_LINES)}"
+            )
     test = facts.get("test_cmd", "")
     done = shell(test, worktree, command_env(facts))
     write_json(

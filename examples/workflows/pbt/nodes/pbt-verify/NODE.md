@@ -1,6 +1,8 @@
 ---
 type: agent
 description: tries to refute every property-based finding and grades the ones that stand
+# the audited code's AGENTS.md is data, not this agent's instructions
+context_files: false
 tools: [read, grep, find, ls, bash, write]
 inputs:
   output: { type: string }

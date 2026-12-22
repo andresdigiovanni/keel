@@ -271,10 +271,10 @@ def _change_paths(root: Path, facts: dict) -> list[str]:
     base = git_run_base(root, facts)
     if not base:
         return []
-    listing = git_run(root, "diff", "--name-only", base, "HEAD")
+    listing = git_run(root, "diff", "--name-only", "-z", base, "HEAD")
     if listing.returncode != 0:
         return []
-    return [line for line in listing.stdout.splitlines() if line]
+    return [line for line in listing.stdout.split("\0") if line]
 
 
 def _check_records(artifacts: Path) -> list[tuple[str, dict]]:

@@ -127,7 +127,7 @@ def test_a_modify_path_that_does_not_exist_is_an_error(tmp_path):
     errors = spec_check.check(a_spec(), REQUEST, an_empty_repo(tmp_path))
 
     assert errors == [
-        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create'
+        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create or test'
     ]
 
 
@@ -187,7 +187,7 @@ def test_a_delete_path_that_does_not_exist_is_an_error(tmp_path):
     errors = spec_check.check(value, REQUEST, an_empty_repo(tmp_path))
 
     assert errors == [
-        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create'
+        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create or test'
     ]
 
 
@@ -356,7 +356,7 @@ def test_the_path_rule_uses_keel_workdir_first_even_when_facts_root_differs(
     assert caught.value.code == 10
     emitted = json.loads(capsys.readouterr().out)
     assert emitted["errors"] == [
-        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create'
+        'tasks[0].files[0]: "src/upload.py" does not exist and its action is not create or test'
     ]
 
 
@@ -367,3 +367,10 @@ def test_a_word_that_merely_contains_a_placeholder_word_is_not_an_error(tmp_path
     errors = spec_check.check(value, REQUEST, a_repo(tmp_path))
 
     assert errors == []
+
+
+def test_a_new_test_file_listed_as_a_test_is_ok(tmp_path):
+    value = a_spec()
+    value["tasks"].append(a_second_task("tests/test_brand_new.py", "test"))
+
+    assert spec_check.check(value, REQUEST, a_repo(tmp_path)) == []

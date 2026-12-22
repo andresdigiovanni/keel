@@ -67,11 +67,10 @@ steps:
   # crashed step (failed/exhausted) leaves it unrun, so a caller's step fails
   - id: pbt-settle
     uses: pbt-settle
-    needs: [pbt-scope, pbt, pbt-verify]
+    needs: [pbt-resolve, pbt-scope, pbt, pbt-verify]
     # reads pbt-resolve's output too (its reason when blocked); a blocked
-    # resolve has settle run: the standalone run then parks waiting_human
-    # (D19, an unhandled exit), while implement's child run consumes the
-    # result step's exit in the caller
+    # resolve still settles, as state not_run: it is in `needs` so that its
+    # exit counts as handled and the run ends instead of parking
     when: >-
       (steps['pbt-resolve'].exit == 'done' or steps['pbt-resolve'].exit == 'blocked'
        or steps['pbt-resolve'].exit == 'skipped')

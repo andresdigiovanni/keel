@@ -427,3 +427,24 @@ def test_the_command_records_the_repository_s_pre_push_hooks_after_the_commits(c
     assert seen.read_text().split()[:5] == ["run", "--config", ".pre-commit-config.yaml", "--hook-stage", "pre-push"]
     assert seen.read_text().split()[5:7] == ["--from-ref", base]
     assert commit.read_json(commit_env.artifacts / "checks" / "pre-push.json")["ok"] is True
+
+
+def test_a_file_the_run_s_commands_wrote_is_left_out_and_named(commit_env):
+    make_the_change(commit_env.work)
+    (commit_env.work / ".coverage").write_text("")
+    commit.write_json(commit_env.artifacts / "generated.json", {"paths": [".coverage"]})
+
+    result = commit.run(commit_env.work, a_spec())
+
+    assert result["left_out"] == [".coverage"]
+    assert git("show", "--name-only", "--pretty=", "HEAD", cwd=commit_env.work) == "src/upload.py"
+
+
+def test_a_generated_file_a_task_plans_is_committed(commit_env):
+    make_the_change(commit_env.work)
+    commit.write_json(commit_env.artifacts / "generated.json", {"paths": ["src/upload.py"]})
+
+    result = commit.run(commit_env.work, a_spec())
+
+    assert result["left_out"] == []
+    assert git("show", "--name-only", "--pretty=", "HEAD", cwd=commit_env.work) == "src/upload.py"

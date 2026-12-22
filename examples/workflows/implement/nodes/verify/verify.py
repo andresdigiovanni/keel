@@ -166,25 +166,40 @@ def _is_lockfile(path: str) -> bool:
     return path.split("/")[-1] in LOCKFILES
 
 
-def changed(root: Path, base: str) -> list[tuple[str, str, bool]]:
+# the untracked files the run's own commands wrote (a coverage database, a
+# report): `workspace` starts the list, `verify` adds to it, and neither
+# `verify` nor `commit` takes one for the change
+GENERATED = "generated.json"
+
+
+def generated() -> set[str]:
+    """The paths `generated.json` lists, empty without the file."""
+    path = artifacts() / GENERATED
+    return set(read_json(path)["paths"]) if path.is_file() else set()
+
+
+def untracked_paths(root: Path) -> list[str]:
+    """The untracked files git does not ignore."""
+    listing = git_output("verify", root, "ls-files", "--others", "--exclude-standard", "-z")
+    return [path for path in listing.split("\0") if path]
+
+
+def changed(root: Path, base: str, skip: set[str] = frozenset()) -> list[tuple[str, str, bool]]:
     """Every changed path against `base`, as `(path, status, untracked)`.
 
     `git diff --name-status` reports the tracked side, staged and unstaged
     together; the untracked files git does not ignore follow as additions.
     Paths inside the tools' cache directories are dropped: the suite and
-    the linters write there mid-run and the spec never plans them.
+    the linters write there mid-run and the spec never plans them. So are
+    the untracked files in `skip`.
     """
     entries: list[tuple[str, str, bool]] = []
-    listing = git_output("verify", root, "diff", "--name-status", "--no-renames", base)
-    for line in listing.splitlines():
-        status, _, path = line.partition("\t")
-        if path:
-            entries.append((path, status, False))
-    untracked = git_output(
-        "verify", root, "ls-files", "--others", "--exclude-standard"
-    )
-    for path in untracked.splitlines():
-        if path and not is_build_output(path):
+    listing = git_output("verify", root, "diff", "--name-status", "--no-renames", "-z", base)
+    # NUL-separated `status, path` pairs: git quotes no path
+    fields = listing.split("\0")
+    entries.extend((path, status, False) for status, path in zip(fields[::2], fields[1::2]))
+    for path in untracked_paths(root):
+        if path not in skip and not is_build_output(path):
             entries.append((path, "A", True))
     return entries
 
@@ -295,8 +310,8 @@ def changed_lines(root: Path, base: str, entries: list[tuple[str, str, bool]]) -
     """Additions plus removals against `base`; untracked files count
     every line they hold."""
     total = 0
-    numstat = git_output("verify", root, "diff", "--numstat", "--no-renames", base)
-    for line in numstat.splitlines():
+    numstat = git_output("verify", root, "diff", "--numstat", "--no-renames", "-z", base)
+    for line in filter(None, numstat.split("\0")):
         added, removed, path = line.split("\t", 2)
         if added == "-":
             continue  # a binary file
@@ -336,8 +351,8 @@ def scope_check(
     `entries` reuses a change list computed before the suite, lint and
     hooks ran — files those commands write mid-run (.coverage,
     .hypothesis) must never count as the change. `max_lines`, when set,
-    replaces the forecast's cap once the review has asked for changes the
-    forecast never planned.
+    replaces the forecast's cap once an iteration has asked for changes
+    the forecast never planned.
     """
     entries = changed(root, base) if entries is None else entries
     problems: list[str] = []
@@ -394,7 +409,7 @@ def scope_check(
     total = changed_lines(root, base, entries)
     if total > cap:
         why = (
-            f"the {cap}-line concern limit, raised after the review asked for changes"
+            f"the {cap}-line concern limit, raised after an iteration asked for changes"
             if cap == max_lines
             else f"1.5 x forecast_lines {forecast}"
         )
@@ -402,59 +417,9 @@ def scope_check(
     return problems
 
 
-# One concern of at most 400 changed lines per run (settled decision 2).
+# One concern of at most 400 changed lines per run.
 # spec-check/spec_check.py holds the spec to the same limit
 MAX_FORECAST = 400
-
-
-# a confirmed finding at one of these severities blocks the iteration
-BLOCKING = frozenset({"critical", "important"})
-
-
-def join(findings: list[dict], verdicts: list[dict]) -> dict:
-    """Join findings with their verdicts.
-
-    Returns `{confirmed, unproven, accepted, blocking}`: `confirmed` holds
-    each finding merged with its verdict (`verdict`, `severity`,
-    `evidence`), `unproven` the findings no verdict confirmed, `accepted`
-    the real findings whose risk a person's recorded decision accepted —
-    listed, never blocking, so the loop does not argue with the person —
-    and `blocking` the count of confirmed critical/important findings. A
-    refuted finding is dropped; a verdict for a finding nobody reported is
-    ignored.
-    """
-    by_id: dict[str, dict] = {}
-    for verdict in verdicts:
-        if isinstance(verdict, dict) and isinstance(verdict.get("id"), str):
-            by_id.setdefault(verdict["id"], verdict)
-    confirmed: list[dict] = []
-    unproven: list[dict] = []
-    accepted: list[dict] = []
-    blocking = 0
-    for finding in findings:
-        verdict = by_id.get(finding.get("id")) if isinstance(finding.get("id"), str) else None
-        if verdict is None or verdict.get("verdict") == "unproven":
-            unproven.append(finding)
-        elif verdict.get("verdict") == "accepted":
-            accepted.append(
-                {
-                    **finding,
-                    "verdict": "accepted",
-                    "severity": verdict.get("severity"),
-                    "evidence": verdict.get("evidence"),
-                }
-            )
-        elif verdict.get("verdict") == "confirmed":
-            entry = {
-                **finding,
-                "verdict": "confirmed",
-                "severity": verdict.get("severity"),
-                "evidence": verdict.get("evidence"),
-            }
-            confirmed.append(entry)
-            if entry["severity"] in BLOCKING:
-                blocking += 1
-    return {"confirmed": confirmed, "unproven": unproven, "accepted": accepted, "blocking": blocking}
 
 
 FAILING = 10
@@ -470,7 +435,7 @@ ASSERTION_LINE = re.compile(r"^E\s+.*(?:\bassert\b|\bAssertionError\b)")
 
 # pytest's collection-error section header, and the two errors a test file
 # raises at the base when it imports what the change adds
-COLLECTING = re.compile(r"^_+ ERROR collecting (\S+) _+$")
+COLLECTING = re.compile(r"^_+ ERROR collecting (.+?) _+$")
 
 
 MISSING_NAME = re.compile(r"^E\s+ImportError: cannot import name '(\w+)' from '([\w.]+)'")
@@ -519,6 +484,11 @@ def _test_files(
         for path, status, _untracked in entries
         if status != "D" and is_test(path, actions)
     ]
+
+
+# the files pytest collects when named on its command line; it refuses to
+# run at all when given another one, such as a JSON fixture
+COLLECTED = (".py", ".txt", ".rst")
 
 
 def _proof_red_ids(
@@ -573,11 +543,11 @@ def _run_detached(
     other worktrees (`git worktree add --detach`), the changed test
     files are copied onto it, the setup command prepares it as
     `workspace` did the run's own, and the test command runs there, on
-    exactly the copied files. `output` is the whole run output,
+    exactly the copied files pytest collects. `output` is the whole run output,
     `summary` its tail.
     """
     parent = root.parent
-    detached = parent / f".keelflow-red-{base[:7]}-{os.getpid()}"
+    detached = parent / f".keel-red-{base[:7]}-{os.getpid()}"
     if detached.exists():
         git_run(root, "worktree", "remove", "--force", str(detached))
     added = git_run(
@@ -609,7 +579,8 @@ def _run_detached(
                 }
         # pytest takes the files as arguments; the command's own
         # flags (`-q`, selection markers) stay
-        cmd = f"{test_cmd} {' '.join(test_files)}"
+        named = [path for path in test_files if path.endswith(COLLECTED)]
+        cmd = f"{test_cmd} {shlex.join(named)}"
         done = shell(cmd, detached, env)
         return {
             "cmd": cmd,
@@ -637,8 +608,12 @@ def run(
     base = git_output("verify", root, "rev-parse", "HEAD")
     # the change is enumerated before the suite, the proof, lint and the
     # hooks run: files those commands write (.coverage, .hypothesis)
-    # are their output, never the change
-    entries = changed(root, base)
+    # are their output, never the change, and are listed at the end for the
+    # next iteration and for `commit`
+    planned = task_actions(spec)
+    known_generated = generated()
+    before = set(untracked_paths(root))
+    entries = changed(root, base, known_generated - set(planned))
     test_files = _test_files(entries, spec)
 
     if not entries:
@@ -680,7 +655,7 @@ def run(
     elif not entries:
         # nothing changed: the empty diff is already the problem
         checks["red-proof"] = {"skipped": "no change"}
-    elif not test_files:
+    elif not any(path.endswith(COLLECTED) for path in test_files):
         # the spec's red-proof rule: a change without a test proves
         # nothing; only a decision may exempt it
         checks["red-proof"] = {"problem": "no test in the change"}
@@ -754,7 +729,7 @@ def run(
         base,
         spec,
         entries,
-        max_lines=MAX_FORECAST if _review_asked_for_changes() else 0,
+        max_lines=MAX_FORECAST if _asked_for_changes() else 0,
     )
     checks["scope"] = {"problems": scope_problems}
     for problem in scope_problems:
@@ -766,21 +741,25 @@ def run(
         "detail": {"checks": checks},
     }
     write_json(artifacts() / "checks" / "verify.json", result)
+    written = {
+        path for path in set(untracked_paths(root)) - before
+        if not _is_lockfile(path) and not is_build_output(path)
+    }
+    write_json(artifacts() / GENERATED, {"paths": sorted(known_generated | written)})
     return result
 
 
-def _review_asked_for_changes() -> bool:
-    """Whether an earlier iteration's review blocked: its files, as
-    settle last wrote them, hold a confirmed critical/important
-    finding. Fixes it demands were never in the forecast."""
-    directory = artifacts() / "review"
-    if not (directory / "findings.json").is_file() or not (directory / "verdicts.json").is_file():
-        return False
-    joined = join(
-        read_json(directory / "findings.json").get("findings", []),
-        read_json(directory / "verdicts.json").get("verdicts", []),
+def _asked_for_changes() -> bool:
+    """Whether any earlier iteration's review, PBT audit or mutation run
+    asked for changes, read from `settle`'s outputs in the run store. The
+    fixes were never in the forecast, and they stay in the change once the
+    finding is gone, so one demand raises the cap for the rest of the run."""
+    outputs = [read_json(path) for path in (artifacts().parent / "steps").glob("settle.*/output.json")]
+    return any(
+        output.get("blocking") or "mutation" in (output.get("failing") or [])
+        for output in outputs
+        if isinstance(output, dict)
     )
-    return joined["blocking"] > 0
 
 
 def _assertion_failure(text: str) -> bool:

@@ -34,7 +34,7 @@ limits: { timeout_min: 90 }
 ---
 `run.py`, in the copy: the repository's mutmut settings (`[tool.mutmut]`, else
 `[mutmut]` of `setup.cfg`), or generated ones, with `only_mutate` set to the
-changed files they let mutmut mutate; a `.venv` built there with mutmut 3.8.1
+changed files they let mutmut mutate; a `.venv` built there with mutmut 3.10.0
 and pytest, whatever the repository declares; `mutmut run`, stopped past
 `max_minutes` (at most 60; exit 10 `timeout`, the statuses so far still
 counted); each mutant's status from `mutants/*.meta` and the diff of up to 25

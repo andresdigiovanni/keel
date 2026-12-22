@@ -80,7 +80,9 @@ In `implement`, `request` is the text of the request or the path to a file
 that holds it. `ref` (optional) names the request in the branch
 (`keel/<ref>-<words>`), in a `Refs:` trailer on each commit and in the
 report. `test_cmd`, `lint_cmd` and `setup_cmd` replace the commands it would
-otherwise detect. Commit subjects are Conventional Commits. The repository's
+otherwise detect. `test_cmd` must be a pytest command that takes test files as
+extra arguments (`uv run pytest -q`, not `make test`): the run adds the change's
+test files to it to prove they fail without the change. Commit subjects are Conventional Commits. The repository's
 own `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md` are the rules the spec and
 the implementation follow.
 

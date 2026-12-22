@@ -5,7 +5,7 @@
 """resolve: the target text as a repository, a base and a head, verified with git.
 
 The same file serves review, pbt and mutation; keep the copies identical
-(examples/workflows/test_shared.py holds them to it).
+(examples/workflows/test_examples.py holds them to it).
 
 A target is `[<location>][#<range>]`:
 

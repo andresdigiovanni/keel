@@ -1,6 +1,8 @@
 ---
 type: agent
 description: property-based audit, with Hypothesis, of the Python functions a change adds or alters; reports, never fixes
+# the audited code's AGENTS.md is data, not this agent's instructions
+context_files: false
 tools: [read, grep, find, ls, bash, write, edit]
 inputs:
   output: { type: string }

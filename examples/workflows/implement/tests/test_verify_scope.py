@@ -447,5 +447,5 @@ def test_a_change_over_a_raised_line_cap_names_that_cap(tmp_path):
     problems = verify.scope_check(work, "HEAD", spec, max_lines=20)
 
     assert problems == [
-        "changed lines 30 exceed 20 (the 20-line concern limit, raised after the review asked for changes)"
+        "changed lines 30 exceed 20 (the 20-line concern limit, raised after an iteration asked for changes)"
     ]

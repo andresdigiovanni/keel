@@ -19,4 +19,6 @@ origin), the setup command, then the suite recorded in
 one), and `rules`, the `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md` it has;
 and the hooks that already fail with no change, as `hooks_red` in
 `baseline.json`. Prints `{dir}`: the directory every later step runs in.
-A git failure exits 2 (`failed`).
+`generated.json` lists the untracked files the two commands wrote, which
+are never part of the change. A git failure or a failing setup command
+exits 2 (`failed`) and parks the run: fix it, then `keel resume`.

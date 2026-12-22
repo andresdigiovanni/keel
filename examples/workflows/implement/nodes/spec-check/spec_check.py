@@ -8,8 +8,8 @@ The spec arrives as the `spec` agent step's output, read from keel's run
 store and written to `spec.json`. Its shape is the spec node's
 `output_schema`, which keel holds the agent's output to; the spec's own rules
 run here — every requirement quotes the request, every
-requirement is served, every listed path exists unless it is created and
-keeps one action across the tasks, no
+requirement is served, every listed path exists unless it is created or is a
+test, and keeps one action across the tasks, no
 placeholder words, the forecast stays within one concern, and every commit
 subject is a Conventional Commit, `type(scope): claim`.
 """
@@ -99,7 +99,7 @@ def step_output(step: str, iteration: int = 0, artifacts_dir: Path | None = None
 PLACEHOLDER_WORDS = ("TBD", "later", "etc.", "appropriate", "handle edge cases")
 
 
-# One concern of at most 400 changed lines per run (settled decision 2).
+# One concern of at most 400 changed lines per run.
 # verify/verify.py holds the change to the same limit
 MAX_FORECAST = 400
 
@@ -154,14 +154,14 @@ def _serving_errors(spec: dict, errors: list[str]) -> None:
 
 
 def _path_errors(spec: dict, root: Path, errors: list[str]) -> None:
-    """Every listed path exists unless its action is `create`."""
+    """Every path to modify or delete exists; a `test` may be a new file."""
     for t_index, task in enumerate(spec["tasks"]):
         for f_index, entry in enumerate(task["files"]):
             path = entry["path"]
-            if entry["action"] != "create" and not (root / path).exists():
+            if entry["action"] not in ("create", "test") and not (root / path).exists():
                 errors.append(
                     f'tasks[{t_index}].files[{f_index}]: "{path}" does not exist'
-                    " and its action is not create"
+                    " and its action is not create or test"
                 )
 
 

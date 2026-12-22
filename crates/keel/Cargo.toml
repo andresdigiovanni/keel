@@ -1,6 +1,6 @@
 [package]
 name = "keel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A local workflow engine for AI agents: YAML + Markdown workflows, agents on pi, code routes between nodes"
 repository = "https://github.com/andresdigiovanni/keel"

@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 EXAMPLES = Path(__file__).resolve().parent
 WORKFLOWS = sorted(path.parent for path in EXAMPLES.glob("*/workflow.yaml"))
@@ -93,3 +94,19 @@ def test_a_shared_file_is_the_same_in_every_workflow(name):
     first, *others = SHARED[name]
 
     assert [path.read_bytes() == first.read_bytes() for path in others] == [True] * len(others)
+
+
+@pytest.mark.parametrize("name", ["review", "pbt", "mutation"])
+def test_a_target_that_cannot_be_resolved_ends_the_run(name):
+    """keel parks a run on an exit no dependent step consumes: the settle
+    step has to need the resolve step whose `blocked` it handles."""
+    steps = {step["id"]: step for step in yaml.safe_load((EXAMPLES / name / "workflow.yaml").read_text())["steps"]}
+
+    assert f"{name}-resolve" in steps[f"{name}-settle"]["needs"]
+
+
+@pytest.mark.parametrize("node", ["pbt/nodes/pbt", "pbt/nodes/pbt-verify", "mutation/nodes/mutation-judge"])
+def test_an_agent_inside_the_audited_copy_does_not_load_its_instructions(node):
+    frontmatter = yaml.safe_load((EXAMPLES / node / "NODE.md").read_text().split("---\n")[1])
+
+    assert frontmatter["context_files"] is False

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Example workflows: `implement` stops at a failing setup command, before any
+  agent runs, and `review` launches its verifier only when there is a finding.
+- Example workflows: the `pbt` and `mutation` agents no longer load the
+  `AGENTS.md` or `CLAUDE.md` of the code they audit.
+
+### Fixed
+
+- `implement` example: files the run's own commands write (such as
+  `.coverage`) are no longer committed.
+- `implement` example: data files among the tests, and file names with spaces
+  or non-ASCII characters, no longer fail the checks.
+- `implement` example: once the review, the property-based audit or the
+  mutation run asks for changes, the raised line limit holds for the rest of
+  the run.
+- `implement` example: a spec may list a new test file as `test`.
+- `pbt` and `mutation` examples: a target that cannot be resolved ends the run
+  with its reason instead of leaving it waiting for a person.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

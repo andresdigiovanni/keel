@@ -311,18 +311,47 @@ def test_a_green_suite_records_an_empty_red_list(tmp_path, artifacts):
     assert baseline["summary"]
 
 
-def test_a_failing_setup_command_is_recorded_and_the_suite_is_not_run(
-    tmp_path, artifacts
+def test_a_failing_setup_command_stops_the_run_naming_it_and_the_suite_is_not_run(
+    tmp_path, artifacts, capsys
 ):
     work = make_repo(tmp_path / "repo")
     add_origin(work, tmp_path)
 
+    setup = "touch half-built; echo no index >&2; exit 3"
+    with pytest.raises(SystemExit) as caught:
+        workspace.create(
+            facts(work, setup_cmd=setup, test_cmd="exit 5"), "run-1", tmp_path / "home"
+        )
+
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert "the setup command failed (exit 3)" in err
+    assert "no index" in err
+    baseline = json.loads((artifacts / "baseline.json").read_text())
+    assert baseline == {"cmd": setup, "code": 3, "red": [], "summary": "no index"}
+    assert workspace.read_json(artifacts / "generated.json") == {"paths": ["half-built"]}
+
+
+def test_the_files_the_baseline_leaves_are_generated_but_not_a_lockfile(tmp_path, artifacts):
+    work = make_repo(tmp_path / "repo")
+    add_origin(work, tmp_path)
+
     workspace.create(
-        facts(work, setup_cmd="exit 3", test_cmd="exit 5"), "run-1", tmp_path / "home"
+        facts(work, setup_cmd="touch uv.lock", test_cmd="touch .coverage"), "run-1", tmp_path / "home"
     )
 
-    baseline = json.loads((artifacts / "baseline.json").read_text())
-    assert baseline == {"cmd": "exit 3", "code": 3, "red": [], "summary": ""}
+    assert workspace.read_json(artifacts / "generated.json") == {"paths": [".coverage"]}
+
+
+def test_work_in_progress_of_a_reused_worktree_is_not_generated(tmp_path, artifacts):
+    work = make_repo(tmp_path / "repo")
+    add_origin(work, tmp_path)
+    dir = workspace.create(facts(work, test_cmd="touch .coverage"), "run-1", tmp_path / "home")
+    (dir / "notes.txt").write_text("in progress\n")
+
+    workspace.create(facts(work, test_cmd="touch .coverage"), "run-1", tmp_path / "home")
+
+    assert workspace.read_json(artifacts / "generated.json") == {"paths": [".coverage"]}
 
 
 def test_the_workspace_command_prints_the_worktree_dir_and_records_the_conventions(

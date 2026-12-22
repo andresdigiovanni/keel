@@ -100,13 +100,18 @@ steps:
     thinking: medium
     needs: [review-scope, review-intent, review-correctness, review-tests, review-design]
     # a reviewer that failed or ran out of budget leaves it unrun, and so
-    # the result: the run stops instead of passing a review with a lens missing
+    # the result: the run stops instead of passing a review with a lens missing.
+    # With no finding there is nothing to verify
     when: >-
       steps['review-scope'].exit == 'some'
       and steps['review-intent'].exit in ['done', 'skipped']
       and steps['review-correctness'].exit == 'done'
       and steps['review-tests'].exit == 'done'
       and steps['review-design'].exit == 'done'
+      and ((steps['review-intent'].exit == 'done' and steps['review-intent'].output.findings != [])
+           or steps['review-correctness'].output.findings != []
+           or steps['review-tests'].output.findings != []
+           or steps['review-design'].output.findings != [])
     workdir: "{% if steps['review-scope'].exit == 'some' %}{{ steps['review-scope'].output.output }}{% endif %}"
     with:
       base: "{{ steps['review-scope'].output.base }}"
@@ -123,15 +128,21 @@ steps:
           outcome: {{ f.outcome }}
         {% endfor %}{% endif %}{% endfor %}
 
-  # runs past no change to review; a git failure in review-scope, or a
-  # verifier that did not finish, leaves it unrun, so the run stops instead
-  # of passing a review nobody settled
+  # runs past no change to review, and past a review with no finding to
+  # verify; a git failure in review-scope, or a reviewer or verifier that did
+  # not finish, leaves it unrun, so the run stops instead of passing a review
+  # nobody settled
   - id: review-settle
     uses: review-settle
-    needs: [review-resolve, review-scope, review-verify]
+    needs: [review-resolve, review-scope, review-intent, review-correctness, review-tests, review-design, review-verify]
     # a blocked resolve still settles: the empty review with its reason is
     # the result, never a parked run (pbt and mutation settle blocked too)
     when: >-
       steps['review-resolve'].exit in ['done', 'blocked', 'skipped']
       and (steps['review-scope'].exit in ['none', 'skipped']
-           or (steps['review-scope'].exit == 'some' and steps['review-verify'].exit == 'done'))
+           or (steps['review-scope'].exit == 'some' and steps['review-verify'].exit == 'done')
+           or (steps['review-verify'].exit == 'skipped'
+               and steps['review-intent'].exit in ['done', 'skipped']
+               and steps['review-correctness'].exit == 'done'
+               and steps['review-tests'].exit == 'done'
+               and steps['review-design'].exit == 'done'))

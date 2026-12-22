@@ -62,13 +62,12 @@ steps:
         {% endfor %}
 
   # always runs once scope ran, past a crashed run or judge too, so the copy
-  # always goes: a crash is state not_run, which the caller fails on; reads
-  # mutation-resolve's output too (its reason when blocked), and a standalone
-  # blocked resolve parks waiting_human (D19) while implement consumes the
-  # result step's exit in the caller
+  # always goes: a crash is state not_run, which the caller fails on; a blocked
+  # resolve is not_run too, with its reason, and is in `needs` so that its exit
+  # counts as handled and the run ends instead of parking
   - id: mutation-settle
     uses: mutation-settle
-    needs: [mutation-scope, mutation-run, mutation-judge]
+    needs: [mutation-resolve, mutation-scope, mutation-run, mutation-judge]
     when: >-
       (steps['mutation-resolve'].exit == 'done' or steps['mutation-resolve'].exit == 'blocked'
        or steps['mutation-resolve'].exit == 'skipped')
