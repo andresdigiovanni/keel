@@ -948,7 +948,7 @@ fn live_wf(home: &Path) -> PathBuf {
 /// A fake pi that answers `--version` and, as the `work` agent, starts a
 /// bash tool every 300 ms (ten of them) before submitting `done`: the
 /// ticker reads each one as it lands in the attempt file, and the step
-/// runs long enough for a tick to catch it at `· 1s`.
+/// runs long enough (3 s) for a tick to catch it past `· 0s`.
 fn ticking_pi(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join("pi");
@@ -1006,8 +1006,16 @@ fn a_terminal_run_ticks_the_running_step_in_place_without_heartbeats() {
     let typescript =
         String::from_utf8_lossy(&std::fs::read(&session).unwrap_or_default()).into_owned();
     let flat = typescript.replace('\r', "");
+    // Any second past 0 proves the tick: the ticker sleeps 1 s between
+    // draws, so on a loaded machine it drifts and the row can go from
+    // `0s` straight to `2s`.
+    let ticked = flat.split("▸ work · ").skip(1).any(|row| {
+        row.split_once('s')
+            .and_then(|(secs, _)| secs.parse::<u64>().ok())
+            .is_some_and(|secs| secs >= 1)
+    });
     assert!(
-        flat.contains("▸ work · 1s"),
+        ticked,
         "the running agent step ticked its duration in place: {flat}"
     );
     assert!(
