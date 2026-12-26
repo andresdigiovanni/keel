@@ -100,11 +100,22 @@ pub fn edit_file(dir: &Path, file: &str, edit: impl FnOnce(String) -> String) {
 }
 
 /// Make `path` executable (a fake binary).
+///
+/// A child process replaces the file with a copy. A test that starts a process
+/// while another one writes its fake binary inherits the open file for a
+/// moment, and running it then fails with "Text file busy". This process never
+/// opens the copy for writing, so nothing can inherit it.
 pub fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path).expect("stat").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).expect("chmod");
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"cp "$1" "$1.new" && chmod 755 "$1.new" && mv -f "$1.new" "$1""#,
+            "sh",
+        ])
+        .arg(path)
+        .status()
+        .expect("run sh");
+    assert!(status.success(), "could not make {path:?} executable");
 }
 
 /// Write `<wf_dir>/nodes/<name>/NODE.md` with `contents` (frontmatter and

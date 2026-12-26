@@ -1,4 +1,4 @@
-use common::TempDir;
+use common::{TempDir, make_executable};
 use keel::keel_home::{ensure_extension, keel_home, pi_check};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,10 +14,9 @@ fn tempdir_with() -> TempDir {
 
 /// Writes a fake `pi` executable that prints `version` on `--version`.
 fn fake_pi(dir: &Path, name: &str, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\necho {version}\n")).expect("write fake pi");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod fake pi");
+    make_executable(&path);
     path
 }
 
