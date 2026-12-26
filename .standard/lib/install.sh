@@ -54,7 +54,7 @@ cmd_init() {
   case $ci in
     github)
       install_template pull_request_template.md .github/pull_request_template.md
-      install_template github.yml .github/workflows/standard.yml "$main"
+      install_template github.yml .github/workflows/ci.yml "$main"
       ;;
     bitbucket) install_template bitbucket.yml bitbucket-pipelines.yml "$main" ;;
     none) info "no CI file added; in your provider, run: .standard/bin/devstd ci" ;;
