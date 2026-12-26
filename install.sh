@@ -124,7 +124,7 @@ if [ -z "$VERSION" ]; then
     exit 1
   fi
 fi
-if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
   echo "error: version must look like v0.1.0, got: $VERSION" >&2
   exit 2
 fi

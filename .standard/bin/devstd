@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# development-standard: installs and checks the rules in STANDARD.md.
+# Compatible with Bash 3.2, the version shipped with macOS.
+set -euo pipefail
+
+resolve_home() {
+  local path=$1 link
+  while [ -L "$path" ]; do
+    link=$(readlink "$path")
+    case $link in
+      /*) path=$link ;;
+      *) path=$(dirname "$path")/$link ;;
+    esac
+  done
+  (cd "$(dirname "$path")/.." && pwd -P)
+}
+
+DEVSTD_HOME=$(resolve_home "${BASH_SOURCE[0]}")
+
+for lib in common commits repo version hooks release install doctor; do
+  # shellcheck source=/dev/null
+  . "$DEVSTD_HOME/lib/$lib.sh"
+done
+
+usage() {
+  cat <<'USAGE'
+Usage: devstd <command> [options]
+
+  init [--dry-run] [--mode strict|warn] [--release-mode direct|pr]
+       [--main BRANCH] [--ci github|bitbucket|none]
+                        Adopt the standard in the current repository
+  setup                 Install the Git hooks in this clone
+  doctor                Report which rules the project follows
+  ci [--base REV]       Run every check; works with any CI provider
+  commit                Write a commit message step by step
+  release [--pre alpha|beta|rc] [--as X.Y.Z] [--dry-run] [--yes]
+                        Prepare a release, or tag a prerelease
+  publish [--yes]       Tag the prepared release
+  update [--from PATH_OR_URL] [--ref REF]
+                        Replace the vendored tool with another version
+  uninstall [--yes]     Remove the tool from the project
+  version               Print the version
+USAGE
+}
+
+# Everything runs inside a function so Bash has read the whole script before
+# "update" or "uninstall" replaces it.
+main() {
+  local command=${1:-help}
+  [ $# -eq 0 ] || shift
+  case $command in
+    init) cmd_init "$@" ;;
+    setup) cmd_setup "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    ci) cmd_ci "$@" ;;
+    hook) cmd_hook "$@" ;;
+    commit) cmd_commit "$@" ;;
+    release) cmd_release "$@" ;;
+    publish) cmd_publish "$@" ;;
+    update) cmd_update "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+    _sync) cmd_sync "$@" ;;
+    version | --version) cat "$DEVSTD_HOME/VERSION" ;;
+    help | --help | -h) usage ;;
+    *)
+      usage >&2
+      die "unknown command: $command"
+      ;;
+  esac
+}
+
+main "$@"
+exit

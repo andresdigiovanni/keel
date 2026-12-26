@@ -1,0 +1,28 @@
+# Settings of development-standard, as key=value. "devstd update" keeps this file.
+
+# strict blocks on violations; warn only reports them.
+mode=strict
+
+# Branch and remote that releases come from.
+main_branch=main
+remote=origin
+
+# direct: "make release" pushes to the main branch and tags.
+# pr: it pushes a release branch; run "make publish" after merging it.
+release_mode=direct
+
+# Command that writes the new version, $DEVSTD_VERSION, to the project files.
+# Example: npm version "$DEVSTD_VERSION" --no-git-tag-version
+version_command=bash scripts/set-version.sh "$DEVSTD_VERSION"
+
+# Also run "make test" on every commit, not only on push.
+test_on_commit=false
+
+# Files larger than this produce a warning.
+max_file_size_mb=5
+
+# Commit at which the project adopted the standard. Earlier ones are exempt.
+adopted_at=ac05bf92fdab399695eae5b92881e2e177ae3639
+
+# Git repository that "devstd update" downloads from.
+source=https://github.com/andresdigiovanni/development-standard

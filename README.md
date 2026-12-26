@@ -395,6 +395,17 @@ agent to work with it:
 the script again keeps them up to date. You can also copy the two folders
 into your agent's skills directory yourself.
 
+## Development
+
+This project follows the
+[development standard](https://github.com/andresdigiovanni/development-standard):
+conventional commits, and versions and a changelog generated from them. Run
+`make setup` once after cloning to install the Git hooks, and `make help` to
+list every task.
+
+`make release` updates the version and the changelog, and pushes the commit
+and its tag. The tag starts the workflow that publishes the binaries.
+
 ## License
 
 [MIT](LICENSE)

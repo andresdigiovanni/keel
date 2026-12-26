@@ -1,37 +1,26 @@
 name: Release
 
-# Manually triggered (Actions → Release → Run workflow). On trigger it:
-#   1. reads the version from crates/keel/Cargo.toml,
-#   2. builds a release binary for every platform (macos-15 builds x86_64
+# Runs when a version tag is pushed, which `make release` does. It:
+#   1. builds a release binary for every platform (macos-15 builds x86_64
 #      from its arm64 toolchain with the Apple cross target) and packages
 #      each with the Agent Skills (scripts/package.sh),
-#   3. syncs Cargo.lock if the version drifted (auto-commits and pushes),
-#   4. runs cargo test — a red suite blocks the release,
-#   5. promotes `## [Unreleased]` into `## [<version>]` in CHANGELOG.md
-#      (commits and pushes that change back to the triggered branch),
-#   6. creates the GitHub Release (tag v<version>) with every archive, a
-#      SHA256SUMS file and build provenance attestations, using the
-#      release notes from CHANGELOG.md.
+#   2. runs cargo test — a red suite blocks the release,
+#   3. creates the GitHub Release with every archive, a SHA256SUMS file and
+#      build provenance attestations, using the tag's message as the notes.
 #
-# The build job runs on the triggered commit, before steps 3 and 5 push
-# their commits, so the tag points at a commit that differs from the built
-# one only by Cargo.lock/CHANGELOG.md.
+# Prereleases (v1.3.0-rc.1) only have a tag, so the build writes their version
+# to Cargo.toml and Cargo.lock without committing it. They are published as
+# GitHub prereleases, which install.sh only installs with --version.
 #
-# Before triggering: bump `version` in crates/keel/Cargo.toml and write the
-# notes under `## [Unreleased]` in CHANGELOG.md.
-#
-# Re-running for the same version is safe: an existing release gets its
-# assets refreshed (--clobber) instead of failing.
-#
-# Auth note: pushes back to the branch use the default GITHUB_TOKEN. If a
-# branch protection rule on main blocks github-actions[bot] pushes, check
-# out with a fine-grained PAT secret (contents: write only) instead.
+# Re-running for the same tag is safe: an existing release gets its assets
+# refreshed (--clobber) instead of failing.
 
 on:
-  workflow_dispatch: {}
+  push:
+    tags: ["v*"]
 
 permissions:
-  contents: write      # create the GitHub Release + tag, push CHANGELOG/Cargo.lock commits
+  contents: write      # create the GitHub Release
   id-token: write      # OIDC token for Sigstore signing (attest-build-provenance)
   attestations: write  # store the GitHub artifact attestations for the archives
 
@@ -65,17 +54,25 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
-        run: echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/keel/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          bash scripts/set-version.sh "$V"
+          case "$V" in
+            *-*) ;; # a prerelease does not change the files in the repository
+            *)
+              if ! git diff --exit-code; then
+                echo "::error::the tag is $GITHUB_REF_NAME but Cargo.toml or Cargo.lock has another version"
+                exit 1
+              fi
+              ;;
+          esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Build
         shell: bash
         run: |
           for t in ${{ matrix.targets }}; do
-            if ! cargo build --release --locked --target "$t" --bin keel; then
-              echo "::warning::--locked build failed for $t (likely Cargo.toml/Cargo.lock version drift); syncing the lock entry and retrying"
-              cargo update -p keel
-              cargo build --release --locked --target "$t" --bin keel
-            fi
+            cargo build --release --locked --target "$t" --bin keel
           done
 
       - name: Package
@@ -98,60 +95,10 @@ jobs:
     needs: build
     steps:
       - uses: actions/checkout@v6
-        with:
-          # Explicit branch checkout so the pushes below know where to go.
-          ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Resolve version
-        id: ver
-        run: echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/keel/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
-
-      - name: Sync Cargo.lock if the version drifted
-        # Bumping Cargo.toml without regenerating Cargo.lock fails every
-        # --locked build. Idempotent: no-op when the versions already match.
-        run: |
-          set -euo pipefail
-          lock_version() {
-            grep -m1 -A1 '^name = "keel"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p'
-          }
-          PKG_V="${{ steps.ver.outputs.version }}"
-          LOCK_V=$(lock_version)
-          if [ "$PKG_V" = "$LOCK_V" ]; then
-            echo "Cargo.lock already at $PKG_V — nothing to sync."
-            exit 0
-          fi
-          echo "Version drift: lock=$LOCK_V, package=$PKG_V. Syncing."
-          cargo update -p keel
-          NEW_LOCK_V=$(lock_version)
-          if [ "$NEW_LOCK_V" != "$PKG_V" ]; then
-            echo "::error::Cargo.lock still at $NEW_LOCK_V after the sync; expected $PKG_V"
-            exit 1
-          fi
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          git commit -m "release: sync Cargo.lock to ${PKG_V}" -m "[skip ci] Auto-generated by the Release workflow."
-          git push origin "HEAD:${GITHUB_REF#refs/heads/}"
 
       - name: Run tests (release gate)
         run: cargo test --locked
-
-      - name: Promote [Unreleased] → [<version>] in CHANGELOG.md
-        # Idempotent: a no-op if [Unreleased] is empty or [<version>] exists.
-        run: |
-          set -euo pipefail
-          V="${{ steps.ver.outputs.version }}"
-          bash scripts/prepare-release.sh "$V"
-          if git diff --quiet -- CHANGELOG.md; then
-            echo "CHANGELOG.md unchanged — nothing to commit."
-          else
-            git config user.name  "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add CHANGELOG.md
-            git commit -m "docs(changelog): promote [Unreleased] into [${V}]" -m "[skip ci] Auto-generated by the Release workflow."
-            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
-          fi
 
       - name: Download bundles
         uses: actions/download-artifact@v4
@@ -174,14 +121,14 @@ jobs:
             release/keel-v*
             release/SHA256SUMS
 
-      - name: Release notes from CHANGELOG.md
+      - name: Release notes from the tag
+        # The checkout does not keep the message of an annotated tag.
         run: |
-          V="${{ steps.ver.outputs.version }}"
-          bash scripts/extract-release-notes.sh "$V" > notes.md 2>/dev/null \
-            || bash scripts/extract-release-notes.sh Unreleased > notes.md \
-            || true
-          if [ ! -s notes.md ]; then
-            echo "::error::No release notes in CHANGELOG.md for [${V}] or [Unreleased]."
+          set -euo pipefail
+          git fetch --force --depth 1 origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag --list --format='%(contents:body)' "$GITHUB_REF_NAME" > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::The tag $GITHUB_REF_NAME has no notes; create it with make release."
             exit 1
           fi
           echo "----- release notes -----"
@@ -191,12 +138,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v${{ steps.ver.outputs.version }}"
+          TAG="$GITHUB_REF_NAME"
+          PRERELEASE=false
+          case "$TAG" in *-*) PRERELEASE=true ;; esac
           # Idempotent: create the release once, otherwise refresh its assets.
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/keel-v* release/SHA256SUMS --clobber
           else
-            # --target pins the tag to this checkout (including the commits
-            # pushed above), not to the default branch's HEAD.
-            gh release create "$TAG" release/keel-v* release/SHA256SUMS --title "$TAG" --notes-file notes.md --target "$(git rev-parse HEAD)"
+            gh release create "$TAG" release/keel-v* release/SHA256SUMS --verify-tag --title "$TAG" --notes-file notes.md --prerelease="$PRERELEASE"
           fi

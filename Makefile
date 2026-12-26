@@ -13,6 +13,12 @@ help: ## Show this help
 		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \
 		/^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
+##@ Setup and commits
+
+setup: ## Install the Git hooks; run it once after cloning
+
+commit: ## Write a commit message step by step
+
 ##@ Build
 
 build: ## Debug build
@@ -62,16 +68,29 @@ lint: ## rustfmt check and clippy over every target, warnings are errors
 shellcheck: ## shellcheck install.sh and scripts/
 	shellcheck install.sh scripts/*.sh
 
-check: lint test ## Everything that must pass before merging: lint + test
+check: lint ## Fast static checks; the pre-commit hook runs them
 
 ##@ Release
+
+release: ## Release the next version (PRE=rc for a prerelease, TO=1.0.0 for a given one)
+
+publish: ## Tag a release that is prepared but not tagged yet
 
 package: ## Package a release build for TARGET (default: this host) into dist/
 	$(CARGO) build --release --locked --target $(TARGET) --bin keel
 	bash scripts/package.sh $(TARGET)
 
-ci: lint test build-release ## What CI checks: lint, test and the locked release build
+ci: check test build-release ## Check, test and the locked release build
 
 clean: ## Remove build artifacts and dist/
 	$(CARGO) clean
 	rm -rf dist
+
+# >>> development-standard >>>
+include .standard/standard.mk
+.PHONY: setup commit release publish
+setup: devstd-setup
+commit: devstd-commit
+release: devstd-release
+publish: devstd-publish
+# <<< development-standard <<<

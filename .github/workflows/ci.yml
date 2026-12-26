@@ -1,13 +1,13 @@
 name: CI
 
 # Every push to main and every pull request:
-#   - lint:      rustfmt and clippy (warnings are errors),
-#   - test:      the test suite on Linux and macOS (no pi needed: tests use
-#                stub binaries; the real-pi acceptance tests are #[ignore]),
+#   - test:      the test suite on macOS (no pi needed: tests use stub
+#                binaries; the real-pi acceptance tests are #[ignore]),
 #   - examples:  the example workflows' Python tests,
 #   - scripts:   shellcheck over install.sh and scripts/,
 #   - installer: packages a release build exactly as the Release workflow
 #                does and installs it with install.sh from a local copy.
+# The Standard workflow runs rustfmt, clippy and the test suite on Linux.
 
 on:
   push:
@@ -26,25 +26,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: rustfmt
-        run: cargo fmt --all --check
-      - name: clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

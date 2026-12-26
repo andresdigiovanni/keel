@@ -1,0 +1,20 @@
+# Choose an image that has Git, Make and whatever your targets need.
+image: atlassian/default-image:4
+
+clone:
+  depth: full
+
+pipelines:
+  pull-requests:
+    "**":
+      - step:
+          name: Standard
+          script:
+            - git fetch origin "$BITBUCKET_PR_DESTINATION_BRANCH"
+            - .standard/bin/devstd ci --base FETCH_HEAD
+  branches:
+    "@MAIN@":
+      - step:
+          name: Standard
+          script:
+            - .standard/bin/devstd ci
