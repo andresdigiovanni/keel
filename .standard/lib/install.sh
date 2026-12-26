@@ -118,7 +118,7 @@ release_mode=$3
 # Example: npm version "\$DEVSTD_VERSION" --no-git-tag-version
 version_command=
 
-# Also run "make test" on every commit, not only on push.
+# Also run "make test" on every commit, not only in CI.
 test_on_commit=false
 
 # Files larger than this produce a warning.

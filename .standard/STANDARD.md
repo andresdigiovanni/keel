@@ -139,10 +139,10 @@ The Makefile is the common interface to every project, whatever its language.
   |---|---|
   | `pre-commit` | `make check` and REPO rules |
   | `commit-msg` | COMMIT rules |
-  | `pre-push` | `make test` and tag format |
+  | `pre-push` | Tag format |
 
-- **ENFORCE-2**: CI MUST run the same checks on every proposed change, because
-  local hooks can be skipped.
+- **ENFORCE-2**: CI MUST run the same checks and `make test` on every proposed
+  change, because local hooks can be skipped and tests can be too slow for them.
 - **ENFORCE-3**: CI checks MUST be runnable locally with a single command that
   does not depend on the CI provider.
 - **ENFORCE-4**: A project MAY use `warn` mode, which reports violations without

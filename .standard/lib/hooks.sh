@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Git hooks and the CI entry point, which run the same checks.
+# Git hooks and the CI entry point, which runs the same checks and the tests.
 
 HOOKS='pre-commit commit-msg pre-push'
 HOOK_MARK='# Installed by development-standard'
@@ -103,7 +103,7 @@ hook_commit_msg() { # FILE
 }
 
 hook_pre_push() {
-  local local_ref local_sha remote_ref remote_sha tag branches='' adopted
+  local local_ref local_sha remote_ref remote_sha tag adopted
   adopted=$(adoption_exclude)
   adopted=${adopted#^}
   while read -r local_ref local_sha remote_ref remote_sha; do
@@ -126,10 +126,8 @@ hook_pre_push() {
           violation VERSION-2 "tag $tag is not valid"
         fi
         ;;
-      *) [[ $local_sha =~ ^0+$ ]] || branches=yes ;;
     esac
   done
-  if [ -n "$branches" ] && [ -z "${DEVSTD_RELEASING:-}" ]; then check_make test; fi
   finish
 }
 
