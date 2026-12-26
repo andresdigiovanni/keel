@@ -27,6 +27,8 @@ cmd_doctor() {
     violation CHANGELOG-1 "there is no CHANGELOG.md"
   fi
 
+  check_version_files
+
   if resolve_commit HEAD >/dev/null; then
     if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
       notice COMMIT-1 "commits and tags not checked: this is a shallow clone"

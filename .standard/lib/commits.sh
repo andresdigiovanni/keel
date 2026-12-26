@@ -6,7 +6,8 @@ COMMIT_TYPES='feat fix perf refactor docs test build ci style chore revert'
 # Set C_TYPE, C_SCOPE, C_DESC, C_BREAKING, C_NOTE and C_BUMP from a message.
 # Return 1 if the first line is not a conventional commit.
 parse_message() { # MESSAGE
-  local message=$1 subject line
+  local message=$1 subject line in_note=''
+  local footer='^[A-Za-z][A-Za-z0-9-]*(: | #)[^[:space:]]'
   local re='^([a-z]+)(\(([^()]+)\))?(!)?: ([^[:space:]].*)$'
   C_TYPE='' C_SCOPE='' C_DESC='' C_BREAKING='' C_NOTE='' C_BUMP=none
   subject=${message%%$'\n'*}
@@ -26,11 +27,17 @@ parse_message() { # MESSAGE
   while IFS= read -r line; do
     case $line in
       'BREAKING CHANGE: '* | 'BREAKING-CHANGE: '*)
-        C_BREAKING='!'
-        C_NOTE=${line#*: }
+        C_BREAKING='!' in_note=yes
+        C_NOTE=${C_NOTE:+$C_NOTE$'\n'}${line#*: }
+        ;;
+      *)
+        # A note can have several lines and paragraphs. The next footer ends it.
+        if [[ $line =~ $footer ]]; then in_note=''; fi
+        [ -z "$in_note" ] || C_NOTE=$C_NOTE$'\n'$line
         ;;
     esac
   done <<<"$message"
+  while [ "${C_NOTE%$'\n'}" != "$C_NOTE" ]; do C_NOTE=${C_NOTE%$'\n'}; done
 
   if [ -n "$C_BREAKING" ]; then
     C_BUMP=major

@@ -1,6 +1,6 @@
 # Development Standard
 
-**Status:** draft
+**Status:** draft until version `1.0.0` (see [section 9](#9-changes-to-this-standard))
 
 This document defines the rules a project follows to comply with the standard.
 It is independent of any language, CI provider or tool. The
@@ -97,6 +97,8 @@ The Makefile is the common interface to every project, whatever its language.
 
 - **VERSION-5**: A project with no earlier release MUST start at `0.1.0`.
 - **VERSION-6**: Moving from `0.x` to `1.0.0` MUST be an explicit decision.
+- **VERSION-7**: If files of the project contain its version, the commit of a
+  stable release SHOULD update them.
 
 ## 5. Changelog
 
@@ -120,6 +122,8 @@ The Makefile is the common interface to every project, whatever its language.
 - **RELEASE-3**: A release MUST start from a clean working tree in which
   `make check` and `make test` pass.
 - **RELEASE-4**: The tool MUST ask for confirmation before it pushes.
+- **RELEASE-8**: The commits that a release includes SHOULD have passed CI
+  before it is published. The release commit itself is exempt.
 
 ### Prereleases
 
@@ -147,6 +151,10 @@ The Makefile is the common interface to every project, whatever its language.
   does not depend on the CI provider.
 - **ENFORCE-4**: A project MAY use `warn` mode, which reports violations without
   blocking, while it migrates. Full compliance requires `strict` mode.
+- **ENFORCE-5**: The server SHOULD protect the main branch from force pushes and
+  deletion, require CI to pass before a pull request is merged, and prevent
+  version tags from being moved or deleted. Local hooks cannot guarantee it,
+  because `--no-verify` skips them.
 
 ## 8. Adoption
 
@@ -154,3 +162,28 @@ The Makefile is the common interface to every project, whatever its language.
   standard. Earlier commits and tags are exempt from these rules.
 - **ADOPT-2**: Existing history MUST NOT be rewritten in order to comply.
 - **ADOPT-3**: A project MUST record which version of the standard it follows.
+
+## 9. Changes to this standard
+
+This section is about this document, not about the projects that follow it.
+The standard and the `development-standard` tool share one version number, which
+follows VERSION-1 and VERSION-4.
+
+- **CHANGE-1**: A change is breaking if a project that complies could stop
+  complying without changing anything, or if updating the tool requires manual
+  steps for the project to keep working. The rest are not:
+
+  | Change | Breaking |
+  |---|---|
+  | Add a MUST or MUST NOT, or make one stricter | yes |
+  | Turn a SHOULD or a MAY into a MUST | yes |
+  | Remove or rename a command, option or setting of the tool | yes |
+  | Add a SHOULD or a MAY, or relax a rule | no |
+  | Clarify a rule without changing its meaning | no |
+  | Make the tool detect violations of an existing rule | no |
+
+- **CHANGE-2**: The commit of a breaking change MUST have a `BREAKING CHANGE:`
+  footer that explains what projects have to do.
+- **CHANGE-3**: Version `1.0.0` SHOULD wait until at least two projects of
+  different kinds have made releases with the standard, and no breaking change
+  is planned.

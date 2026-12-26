@@ -27,6 +27,30 @@ last_stable_tag() {
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2
 }
 
+# Print the known manifests that contain a version.
+version_files() {
+  local file pattern
+  while IFS= read -r -d '' file; do
+    case /$file in
+      */test/* | */tests/* | */fixtures/* | */examples/* | */vendor/* | */node_modules/*) continue ;;
+      */package.json) pattern='^[[:space:]]*"version"[[:space:]]*:' ;;
+      */Cargo.toml | */pyproject.toml) pattern='^version[[:space:]]*=' ;;
+      *) continue ;;
+    esac
+    ! grep -qsE "$pattern" "$file" || printf '%s\n' "$file"
+  done < <(git ls-files -z --cached --others --exclude-standard)
+}
+
+check_version_files() {
+  local files
+  [ -z "$(config version_command)" ] || return 0
+  files=$(version_files)
+  [ -n "$files" ] || return 0
+  notice VERSION-7 "make release will not update the version in these files:"
+  printf '%s\n' "$files" | sed 's/^/    /' >&2
+  info "    Set version_command in .standard/config, or set it to true if this is intended"
+}
+
 next_version() { # CURRENT BUMP
   local major minor patch bump=$2
   IFS=. read -r major minor patch <<<"$1"

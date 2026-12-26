@@ -83,6 +83,19 @@ check_make() { # TARGET
   run_make "$1" >&2 || violation "MAKE-2" "make $1 failed"
 }
 
+# Identify the uncommitted changes in tracked files.
+tracked_state() { git diff --no-ext-diff --no-textconv HEAD | git hash-object --stdin; }
+
+check_make_clean() { # TARGET: also check that it does not modify tracked files
+  local before
+  before=$(tracked_state)
+  check_make "$1"
+  if [ "$(tracked_state)" != "$before" ]; then
+    violation MAKE-4 "make $1 must not modify tracked files. Files with changes:"
+    git diff --name-only HEAD | sed 's/^/    /' >&2
+  fi
+}
+
 hook_pre_commit() {
   check_staged
   if [ -z "${DEVSTD_RELEASING:-}" ]; then
@@ -150,8 +163,8 @@ cmd_ci() {
   # shellcheck disable=SC2086
   check_contents $range
   check_tags
-  check_make check
-  check_make test
+  check_make_clean check
+  check_make_clean test
   finish || exit 1
   info "${GREEN}Checks finished${RESET}"
 }
